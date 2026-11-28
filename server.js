@@ -199,7 +199,7 @@ function saveDB(data) {
 // User Authentication Helpers
 function findUserByEmail(email) {
   const db = loadDB();
-  return db.users.find(u => u.email.toLowerCase() === email.toLowerCase());
+  return db.users.find(u => u.email === email);
 }
 
 function findUserById(id) {
@@ -207,493 +207,263 @@ function findUserById(id) {
   return db.users.find(u => u.id === id);
 }
 
-async function createUser(userData) {
+function createUser(userData) {
   const db = loadDB();
-  const hashedPassword = await bcrypt.hash(userData.password, 10);
-  const newUser = {
-    id: 'usr_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9),
-    email: userData.email.toLowerCase(),
-    password: hashedPassword,
-    businessName: userData.businessName || '',
-    createdAt: new Date().toISOString()
-  };
+  const newUser = { id: 'usr_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9), ...userData };
   db.users.push(newUser);
   saveDB(db);
   return newUser;
 }
 
-function generateToken(user) {
-  return jwt.sign(
-    { userId: user.id, email: user.email },
-    JWT_SECRET,
-    { expiresIn: JWT_EXPIRES_IN }
-  );
-}
-
-function verifyToken(token) {
-  try {
-    return jwt.verify(token, JWT_SECRET);
-  } catch (e) {
-    return null;
-  }
-}
-
-function requireAuth(req, res, next) {
+// Auth middleware
+function authRequired(req, res, next) {
   const token = req.cookies?.token;
-  if (!token) {
-    return res.status(401).json({ error: 'Authentication required' });
+  if (!token) return res.status(401).json({ error: 'Not authenticated' });
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    req.user = decoded;
+    next();
+  } catch (e) {
+    return res.status(401).json({ error: 'Invalid token' });
   }
-  const decoded = verifyToken(token);
-  if (!decoded) {
-    return res.status(401).json({ error: 'Invalid or expired token' });
-  }
-  const user = findUserById(decoded.userId);
-  if (!user) {
-    return res.status(401).json({ error: 'User not found' });
-  }
-  req.user = user;
-  next();
 }
 
 function optionalAuth(req, res, next) {
   const token = req.cookies?.token;
   if (token) {
-    const decoded = verifyToken(token);
-    if (decoded) {
-      const user = findUserById(decoded.userId);
-      if (user) req.user = user;
-    }
+    try {
+      const decoded = jwt.verify(token, JWT_SECRET);
+      req.user = decoded;
+    } catch (e) {}
   }
   next();
 }
 
-async function callGeminiWithFallback(contents, systemPrompt, useTools = true) {
-  let lastError;
-  for (const modelName of MODELS) {
-    try {
-      const config = { systemInstruction: systemPrompt };
-      if (useTools) config.tools = [{ functionDeclarations: [saveRecordTool] }];
-      const res = await ai.models.generateContent({ model: modelName, contents, config });
-      return { res, modelName };
-    } catch (err) {
-      lastError = err;
-    }
-  }
-  throw lastError;
-}
+// ==================== API ROUTES ====================
 
-// ============ AUTHENTICATION ROUTES ============
+// Health check
+app.get('/api/health', (req, res) => res.json({ status: 'ok', timestamp: Date.now() }));
 
+// Auth routes
 app.post('/api/auth/signup', async (req, res) => {
   try {
     const { businessName, email, password } = req.body;
-    
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required' });
-    }
-    if (password.length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters' });
-    }
-    
-    const existingUser = findUserByEmail(email);
-    if (existingUser) {
-      return res.status(400).json({ error: 'Email already registered' });
-    }
-    
-    const user = await createUser({ businessName: businessName || '', email, password });
-    const token = generateToken(user);
-    
-    res.cookie('token', token, cookieOptions);
-    res.json({ 
-      success: true, 
-      user: { id: user.id, email: user.email, businessName: user.businessName }
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
+    if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
+
+    const existing = findUserByEmail(email);
+    if (existing) return res.status(400).json({ error: 'Email already registered' });
+
+    const hashed = await bcrypt.hash(password, 10);
+    const user = createUser({ businessName: businessName || '', email, password: hashed });
+
+    const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+    res.cookie('token', token, cookieOptions).json({ success: true, user: { id: user.id, email: user.email, businessName: user.businessName } });
+  } catch (e) {
+    res.status(500).json({ error: 'Signup failed' });
   }
 });
 
 app.post('/api/auth/login', async (req, res) => {
   try {
     const { email, password } = req.body;
-    
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required' });
-    }
-    
+    if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
+
     const user = findUserByEmail(email);
-    if (!user) {
-      return res.status(401).json({ error: 'Invalid email or password' });
-    }
-    
-    const validPassword = await bcrypt.compare(password, user.password);
-    if (!validPassword) {
-      return res.status(401).json({ error: 'Invalid email or password' });
-    }
-    
-    const token = generateToken(user);
-    res.cookie('token', token, cookieOptions);
-    res.json({ 
-      success: true, 
-      user: { id: user.id, email: user.email, businessName: user.businessName }
-    });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    if (!user) return res.status(401).json({ error: 'Invalid credentials' });
+
+    const valid = await bcrypt.compare(password, user.password);
+    if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
+
+    const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+    res.cookie('token', token, cookieOptions).json({ success: true, user: { id: user.id, email: user.email, businessName: user.businessName } });
+  } catch (e) {
+    res.status(500).json({ error: 'Login failed' });
   }
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  res.clearCookie('token', { ...cookieOptions, maxAge: 0 });
-  res.json({ success: true });
+  res.clearCookie('token', cookieOptions).json({ success: true });
 });
 
 app.get('/api/auth/me', optionalAuth, (req, res) => {
   if (req.user) {
-    res.json({ 
-      user: { id: req.user.id, email: req.user.email, businessName: req.user.businessName }
-    });
-  } else {
-    res.status(401).json({ error: 'Not authenticated' });
+    const user = findUserById(req.user.userId);
+    if (user) return res.json({ authenticated: true, user: { id: user.id, email: user.email, businessName: user.businessName } });
   }
+  res.json({ authenticated: false });
 });
 
-// ============ BUSINESS CONFIG ROUTES ============
-
-app.get('/api/businesses', (req, res) => {
+// Business routes
+app.get('/api/businesses', optionalAuth, (req, res) => {
   const db = loadDB();
-  const businesses = Object.values(db.businesses).map(b => ({
-    id: b.id,
-    name: b.name,
-    type: b.type
-  }));
+  const businesses = Object.values(db.businesses);
   res.json({ businesses });
 });
 
-app.get('/api/business/:id/config', (req, res) => {
-  const db = loadDB();
-  const biz = db.businesses[req.params.id];
-  if (!biz) {
-    return res.status(404).json({ error: 'Business not found' });
-  }
-  res.json(biz);
-});
-
-app.post('/api/business/:id/config', async (req, res) => {
+app.post('/api/businesses', optionalAuth, async (req, res) => {
   try {
+    const { name, type, details, instructions } = req.body;
+    if (!name || !type || !details) return res.status(400).json({ error: 'Name, type, and details required' });
+
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '_' + Date.now();
+    const newBusiness = {
+      id, name, type, details, instructions: instructions || '',
+      adminProfile: { adminName: '', businessName: name, contactPhone: '', contactEmail: '', address: '', bio: '' },
+      whatsapp: { businessNumber: '', autoConfirmTemplate: 'Your booking for {{service}} on {{date}} at {{time}} is confirmed. Booking ID: {{bookingId}}. Thank you for choosing {{businessName}}!', sendConfirmationLink: true },
+      services: [], staff: [],
+      workingHours: { monday: { open: "10:00", close: "20:00", closed: false }, tuesday: { open: "10:00", close: "20:00", closed: false }, wednesday: { open: "10:00", close: "20:00", closed: false }, thursday: { open: "10:00", close: "20:00", closed: false }, friday: { open: "10:00", close: "20:00", closed: false }, saturday: { open: "10:00", close: "20:00", closed: false }, sunday: { open: "10:00", close: "20:00", closed: true } },
+      timeOff: [],
+      upi: { enabled: false, upiId: '', payeeName: '', advanceAmount: 0, advanceType: 'fixed' }
+    };
+
     const db = loadDB();
-    const bizId = req.params.id;
-    if (!db.businesses[bizId]) {
-      return res.status(404).json({ error: 'Business not found' });
-    }
-    const updates = req.body;
-    db.businesses[bizId] = { ...db.businesses[bizId], ...updates, updatedAt: new Date().toISOString() };
+    db.businesses[id] = newBusiness;
     saveDB(db);
-    res.json({ success: true, business: db.businesses[bizId] });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.json({ success: true, id, businesses: db.businesses });
+  } catch (e) {
+    res.status(500).json({ error: 'Failed to create business' });
   }
 });
 
-// API to get business config for chat (used by AI)
-app.get('/api/business/:id/chat-config', (req, res) => {
-  const db = loadDB();
-  const biz = db.businesses[req.params.id];
-  if (!biz) {
-    return res.status(404).json({ error: 'Business not found' });
-  }
-  res.json({
-    services: biz.services || [],
-    staff: biz.staff || [],
-    workingHours: biz.workingHours || {},
-    timeOff: biz.timeOff || [],
-    upi: biz.upi || { enabled: false }
-  });
-});
-
-// ============ EXISTING ROUTES ============
-
-app.get('/api/data', (req, res) => {
-  res.json(loadDB());
-});
-
-app.post('/api/businesses', (req, res) => { 
-  const ep = process.env.ADMIN_PIN ? process.env.ADMIN_PIN : '4646'; 
-  if (req.headers['x-admin-pin'] !== ep) return res.status(401).json({error:'Invalid Admin PIN'});
-  
-  const { name, type, details, instructions } = req.body;
-  if (!name || !type || !details) {
-    return res.status(400).json({ error: "Name, Type, and Details are required!" });
-  }
-  const db = loadDB();
-  const id = name.toLowerCase().replace(/[^a-z0-9]/g, '_') + '_' + Math.floor(100 + Math.random() * 900);
-  const newBusiness = {
-    id,
-    name,
-    type,
-    details,
-    instructions: instructions || `You are a polite AI assistant for ${name}. Speak in English and ask for the customer's Name, Phone Number, and preferred Time/Details to book an appointment or place an order.`,
-    adminProfile: { adminName: "", businessName: name, contactPhone: "", contactEmail: "", address: "", bio: "" },
-    whatsapp: { businessNumber: "", autoConfirmTemplate: "Your booking for {{service}} on {{date}} at {{time}} is confirmed. Booking ID: {{bookingId}}. Thank you for choosing {{businessName}}!", sendConfirmationLink: true },
-    services: [],
-    staff: [],
-    workingHours: {
-      monday: { open: "10:00", close: "20:00", closed: false },
-      tuesday: { open: "10:00", close: "20:00", closed: false },
-      wednesday: { open: "10:00", close: "20:00", closed: false },
-      thursday: { open: "10:00", close: "20:00", closed: false },
-      friday: { open: "10:00", close: "20:00", closed: false },
-      saturday: { open: "10:00", close: "20:00", closed: false },
-      sunday: { open: "10:00", close: "20:00", closed: true }
-    },
-    timeOff: [],
-    staff: [],
-    upi: { enabled: false, upiId: "", payeeName: "", advanceAmount: 0, advanceType: "fixed" }
-  };
-  db.businesses[id] = newBusiness;
-  saveDB(db);
-  res.json({ success: true, id, business: newBusiness });
-});
-
-// ============ CHAT ROUTE WITH BUSINESS CONFIG ============
-
-const saveRecordTool = {
-  name: "save_customer_request",
-  description: "Call this tool when a customer books an appointment, places a food order or table booking at a restaurant, or places a product order at a store.",
-  parameters: {
-    type: Type.OBJECT,
-    properties: {
-      businessId: { type: Type.STRING, description: "Active business ID" },
-      customerName: { type: Type.STRING, description: "Customer full name" },
-      phone: { type: Type.STRING, description: "Customer mobile number" },
-      requestType: { type: Type.STRING, description: "Appointment, Food Order, Table Booking, or Product Order" },
-      details: { type: Type.STRING, description: "Time, date, or items details" }
-    },
-    required: ["businessId", "customerName", "phone", "requestType", "details"]
-  }
-};
-
-
-
-function findBusinessById(businessId) {
-  const db = loadDB();
-  return db.businesses[businessId];
-}
-
-function generateBookingId() {
-  return "REQ-" + Math.floor(1000 + Math.random() * 9000);
-}
-
-function generateUpiPaymentLink(upiId, payeeName, amount, note) {
-  const params = new URLSearchParams({
-    pa: upiId,
-    pn: payeeName,
-    am: amount.toString(),
-    cu: 'INR',
-    tn: note
-  });
-  return `upi://pay?${params.toString()}`;
-}
-
-function generateWhatsAppLink(phone, message) {
-  const clean = phone.replace(/\D/g, '');
-  return `https://wa.me/${clean}?text=${encodeURIComponent(message)}`;
-}
-
+// Chat API
 app.post('/api/chat', async (req, res) => {
   try {
     const { businessId, message, history = [] } = req.body;
+    if (!businessId || !message) return res.status(400).json({ error: 'businessId and message required' });
+
     const db = loadDB();
-    let biz = db.businesses[businessId];
-    if(!biz){const _bn=req.body.businessId||req.body.business||req.body.tenantId||'Smart Booking Business';biz={id:_bn,name:_bn,type:'Business',category:'Business',services:'All services',timings:'9 AM - 9 PM',phone:'',address:'',systemPrompt:'You are a helpful AI assistant for '+_bn+'.'};}const systemPrompt = `
-      Business ID: ${businessId}
-      Business Name: ${biz.name} (${biz.type})
-      Business Details & Pricing: ${biz.details}
-      Role & Rules: ${biz.instructions}
-      
-      Services: ${JSON.stringify(biz.services || [])}
-      Staff: ${JSON.stringify(biz.staff || [])}
-      Working Hours: ${JSON.stringify(biz.workingHours || {})}
-      Time Off: ${JSON.stringify(biz.timeOff || [])}
-      UPI Enabled: ${biz.upi?.enabled || false}
-      
-      Important: When the customer provides all required details (Name, Phone, Time/Items), call the 'save_customer_request' tool to confirm the booking. Keep replies short, natural, and helpful.
-      Never book on time-off dates. Never offer unavailable time slots.
-      Always quote exact prices from the services list.
-      If UPI is enabled and advance payment is required, inform the customer about the advance amount.
-    `;
+    const business = db.businesses[businessId];
+    if (!business) return res.status(404).json({ error: 'Business not found' });
+
+    const systemPrompt = `You are an AI booking assistant for "${business.name}" (${business.type}).
+Business Details: ${business.details}
+Instructions: ${business.instructions || 'Be helpful and professional.'}
+
+You can book appointments by collecting: customer name, phone, service, preferred date/time.
+When you have all details, respond with a JSON object containing:
+{ "booking": { "customerName": "...", "phone": "...", "service": "...", "date": "...", "time": "..." } }
+
+Otherwise, respond naturally in English.`;
 
     const contents = [...history, { role: 'user', parts: [{ text: message }] }];
-    const { res: response } = await callGeminiWithFallback(contents, systemPrompt, true);
+    let response;
+    let lastError;
 
-    if (response.functionCalls && response.functionCalls.length > 0) {
-      const call = response.functionCalls[0];
-      const bookingId = generateBookingId();
-      const bookingData = {
-        id: bookingId,
-        businessId: businessId,
-        businessName: biz.name,
-        timestamp: new Date().toLocaleString('en-IN'),
-        ...call.args
-      };
-      db.records.unshift(bookingData);
-      saveDB(db);
-
-      // Generate WhatsApp confirmation link if enabled
-      let whatsappLink = null;
-      const bizConfig = db.businesses[businessId];
-      if (biz.whatsapp?.sendConfirmationLink && biz.whatsapp.businessNumber) {
-        const template = biz.whatsapp.autoConfirmTemplate || "Your booking for {{service}} on {{date}} at {{time}} is confirmed. Booking ID: {{bookingId}}. Thank you for choosing {{businessName}}!";
-        const msg = biz.whatsapp.autoConfirmTemplate
-          .replace('{{service}}', call.args.requestType || 'Booking')
-          .replace('{{date}}', new Date().toLocaleDateString('en-IN'))
-          .replace('{{time}}', call.args.time || 'TBD')
-          .replace('{{bookingId}}', bookingId)
-          .replace('{{businessName}}', biz.name);
-        const link = generateWhatsAppLink(biz.whatsapp.businessNumber, msg);
-        whatsappLink = link;
+    for (const model of MODELS) {
+      try {
+        const result = await ai.models.generateContent({
+          model,
+          contents: [{ role: 'user', parts: [{ text: systemPrompt }] }, ...contents],
+          config: { temperature: 0.3, maxOutputTokens: 1024 }
+        });
+        response = result.text;
+        break;
+      } catch (e) {
+        lastError = e;
       }
-
-      // Determine initial status based on UPI advance payment
-      let initialStatus = 'confirmed';
-      let advanceRequired = false;
-      let upiLink = null;
-      if (biz.upi?.enabled && biz.upi.advanceAmount > 0) {
-        initialStatus = 'pending_advance';
-        advanceRequired = true;
-        const amount = biz.upi.advanceType === 'percentage' 
-          ? (biz.upi.advanceAmount / 100) * (call.args.price || 0)
-          : biz.upi.advanceAmount;
-        upiLink = generateUpiPaymentLink(biz.upi.upiId, biz.upi.payeeName, amount, `Advance for booking ${bookingId}`);
-      }
-
-      const bookingDataFull = {
-        id: generateBookingId(),
-        businessId: businessId,
-        businessName: biz.name,
-        timestamp: new Date().toLocaleString('en-IN'),
-        ...call.args,
-        status: initialStatus,
-        advanceRequired,
-        upiLink
-      };
-      db.records.unshift(bookingDataFull);
-      saveDB(db);
-
-      const { res: followUp } = await callGeminiWithFallback([
-        ...contents,
-        response.candidates[0].content,
-        {
-          role: 'user',
-          parts: [{
-            functionResponse: {
-              name: call.name,
-              response: { 
-                status: "confirmed", 
-                bookingId: bookingData.id,
-                advanceRequired: advanceRequired,
-                upiLink: upiLink,
-                whatsappLink: whatsappLink
-              }
-            }
-          }]
-        }
-      ], systemPrompt, false);
-
-      return res.json({ reply: followUp.text, records: db.records, booking: bookingData });
     }
 
-    res.json({ reply: response.text, records: db.records });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    if (!response) throw lastError || new Error('All models failed');
+
+    // Check for booking JSON in response
+    let booking = null;
+    try {
+      const jsonMatch = response.match(/\{[\s\S]*"booking"[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+        if (parsed.booking) booking = parsed.booking;
+      }
+    } catch (e) {}
+
+    if (booking) {
+      const newBooking = {
+        id: 'bk_' + Date.now() + '_' + Math.random().toString(36).substr(2, 6),
+        businessId,
+        businessName: business.name,
+        customerName: booking.customerName,
+        phone: booking.phone,
+        requestType: 'Booking',
+        details: `${booking.service} on ${booking.date} at ${booking.time}`,
+        status: 'pending',
+        timestamp: new Date().toISOString()
+      };
+      db.records.unshift(newBooking);
+      saveDB(db);
+      return res.json({ reply: `Booking confirmed for ${booking.customerName}! ${booking.service} on ${booking.date} at ${booking.time}. Booking ID: ${newBooking.id}`, booking: newBooking, records: db.records });
+    }
+
+    res.json({ reply: response });
+  } catch (e) {
+    res.status(500).json({ error: e.message || 'Chat failed' });
   }
 });
 
-// ============ BOOKING MANAGEMENT ROUTES ============
+// Data API
+app.get('/api/data', optionalAuth, (req, res) => {
+  const db = loadDB();
+  res.json({ businesses: db.businesses, records: db.records, users: db.users });
+});
 
-app.patch('/api/booking/:id', async (req, res) => {
+// Booking routes
+app.patch('/api/booking/:id', optionalAuth, (req, res) => {
   try {
-    const { status, advanceVerified, utrReference } = req.body;
+    const { status } = req.body;
     const db = loadDB();
-    const record = db.records.find(r => r.id === req.params.id);
-    if (!record) return res.status(404).json({ error: 'Booking not found' });
-    
-    if (status) record.status = status;
-    if (advanceVerified) {
-      record.advanceVerified = true;
-      record.advanceVerifiedAt = new Date().toISOString();
-    }
-    if (utrReference) record.utrReference = utrReference;
-    if (record.advanceRequired && record.advanceVerified) {
-      record.status = 'confirmed';
-    }
-    record.updatedAt = new Date().toISOString();
+    const booking = db.records.find(r => r.id === req.params.id);
+    if (!booking) return res.status(404).json({ error: 'Booking not found' });
+    booking.status = status;
     saveDB(db);
-    res.json({ success: true, booking: record });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.json({ success: true, booking });
+  } catch (e) {
+    res.status(500).json({ error: 'Failed to update booking' });
   }
 });
 
-app.post('/api/booking/:id/whatsapp', (req, res) => {
-  try {
-    const db = loadDB();
-    const record = db.records.find(r => r.id === req.params.id);
-    if (!record) return res.status(404).json({ error: 'Booking not found' });
-    
-    const biz = db.businesses[record.businessId];
-    const bizConfig = db.businesses[record.businessId];
-    if (!bizConfig.whatsapp?.businessNumber) {
-      return res.status(400).json({ error: 'WhatsApp not configured for this business' });
-    }
-    
-    const template = bizConfig.whatsapp?.autoConfirmTemplate || "Your booking for {{service}} on {{date}} at {{time}} is confirmed. Booking ID: {{bookingId}}. Thank you for choosing {{businessName}}!";
-    const msg = bizConfig.whatsapp.autoConfirmTemplate
-      .replace('{{service}}', record.requestType || 'Booking')
-      .replace('{{date}}', new Date().toLocaleDateString('en-IN'))
-      .replace('{{time}}', record.time || 'TBD')
-      .replace('{{bookingId}}', record.id)
-      .replace('{{businessName}}', biz.name);
-    
-    const link = generateWhatsAppLink(bizConfig.whatsapp.businessNumber, msg);
-    res.json({ success: true, whatsappLink: link });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// UPI payment verification
-app.post('/api/booking/:id/upi/verify', async (req, res) => {
+app.post('/api/booking/:id/upi/verify', optionalAuth, (req, res) => {
   try {
     const { utrReference } = req.body;
     const db = loadDB();
-    const record = db.records.find(r => r.id === req.params.id);
-    if (!record) return res.status(404).json({ error: 'Booking not found' });
-    if (!record.advanceRequired) return res.status(400).json({ error: 'Advance payment not required for this booking' });
-    
-    record.utrReference = utrReference;
-    record.advanceVerified = true;
-    record.advanceVerifiedAt = new Date().toISOString();
-    record.status = 'confirmed';
-    record.updatedAt = new Date().toISOString();
+    const booking = db.records.find(r => r.id === req.params.id);
+    if (!booking) return res.status(404).json({ error: 'Booking not found' });
+    if (booking.status !== 'pending_advance') return res.status(400).json({ error: 'Booking not in pending advance state' });
+    booking.status = 'confirmed';
+    booking.utrReference = utrReference;
+    booking.verifiedAt = new Date().toISOString();
     saveDB(db);
-    
-    res.json({ success: true, booking: record });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.json({ success: true, booking });
+  } catch (e) {
+    res.status(500).json({ error: 'Failed to verify payment' });
   }
 });
 
-// ============ FRONTEND ROUTE ============
-
-app.get('/', optionalAuth, (req, res) => {
-  if (req.user) {
-    res.send(generateDashboard(req.user));
-  } else {
-    res.send(generateLoginPage());
-  }
+// Business config routes
+app.get('/api/business/:id/config', optionalAuth, (req, res) => {
+  const db = loadDB();
+  const business = db.businesses[req.params.id];
+  if (!business) return res.status(404).json({ error: 'Business not found' });
+  res.json(business);
 });
 
-// ============ DASHBOARD GENERATOR ============
+app.post('/api/business/:id/config', optionalAuth, (req, res) => {
+  const db = loadDB();
+  const business = db.businesses[req.params.id];
+  if (!business) return res.status(404).json({ error: 'Business not found' });
+
+  const updates = req.body;
+  if (updates.adminProfile) business.adminProfile = { ...business.adminProfile, ...updates.adminProfile };
+  if (updates.whatsapp) business.whatsapp = { ...business.whatsapp, ...updates.whatsapp };
+  if (updates.upi) business.upi = { ...business.upi, ...updates.upi };
+  if (updates.services) business.services = updates.services;
+  if (updates.staff) business.staff = updates.staff;
+  if (updates.workingHours) business.workingHours = updates.workingHours;
+  if (updates.timeOff) business.timeOff = updates.timeOff;
+
+  saveDB(db);
+  res.json({ success: true, business });
+});
+
+// ==================== FRONTEND ROUTES ====================
 
 function generateDashboard(user) {
   return `<!DOCTYPE html>
@@ -703,581 +473,1205 @@ function generateDashboard(user) {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Smart Booking — AI Appointment & Business SaaS</title>
   <link rel="manifest" href="/manifest.json">
-  <meta name="theme-color" content="#2563eb">
+  <meta name="theme-color" content="#0B1E47">
   <script>if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js").catch(function(){});}</script>
   <style>
-    * { box-sizing: border-box; }
-    body { font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #f8fafc; margin: 0; padding: 16px; }
-    .container { max-width: 1000px; margin: 0 auto; }
-    .header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; padding-bottom: 12px; border-bottom: 1px solid #1e293b; }
-    .header h1 { margin: 0; font-size: 22px; font-weight: 800; background: linear-gradient(135deg, #6366f1, #06b6d4); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
-    .header .subtitle { font-size: 13px; color: #94a3b8; margin-top: 2px; }
-    .card { background: #1e293b; padding: 16px; border-radius: 12px; border: 1px solid #334155; }
-    .card-title { margin: 0 0 12px; font-size: 15px; font-weight: 700; color: #f8fafc; }
-    select, input, textarea, button { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 14px; margin-top: 6px; }
-    button.primary { background: #2563eb; border: none; cursor: pointer; font-weight: 700; }
-    button.primary:hover { background: #1d4ed8; }
-    button.ghost { background: transparent; border-color: #64748b; color: #cbd5e1; }
-    button.ghost:hover { background: #1e293b; border-color: #94a3b8; }
-    #chatBox { height: 320px; overflow-y: auto; border: 1px solid #334155; padding: 12px; border-radius: 8px; margin: 12px 0; background: #0f172a; }
-    .msg { margin-bottom: 10px; padding: 9px 13px; border-radius: 10px; max-width: 82%; line-height: 1.4; font-size: 14px; }
-    .user { background: #2563eb; margin-left: auto; }
-    .bot { background: #334155; }
-    .err { background: #7f1d1d; color: #fecaca; font-size: 12px; }
-    .record { background: #0f172a; padding: 10px; border-left: 4px solid #10b981; margin-bottom: 8px; border-radius: 6px; font-size: 13px; }
-    .hidden { display: none !important; }
-    label { font-size: 13px; color: #94a3b8; display: block; margin-top: 10px; }
-    .row { display: flex; gap: 12px; flex-wrap: wrap; }
-    .row > * { flex: 1; min-width: 140px; }
-    .muted { color: #94a3b8; font-size: 12px; }
-    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #334155; color: #cbd5e1; }
-    .badge.confirmed { background: rgba(16,185,129,.2); color: #34d399; }
-    .badge.cancelled { background: rgba(239,68,68,.2); color: #f87171; }
-    .badge.pending { background: rgba(234,179,8,.2); color: #facc15; }
-    .badge.pending_advance { background: rgba(249,115,22,.2); color: #fb923c; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --dark-blue: #0B1E47;
+      --dark-blue-hover: #163375;
+      --dark-blue-light: #1E3A6E;
+      --canvas: #F3F6FA;
+      --canvas-elevated: #FFFFFF;
+      --text-primary: #1A2A4A;
+      --text-secondary: #6B7A99;
+      --text-muted: #94A3B8;
+      --border: #E0E4EE;
+      --border-hover: #B4C6E0;
+      --shadow-sm: 0 1px 2px rgba(11, 30, 71, 0.06);
+      --shadow-md: 0 4px 12px rgba(11, 30, 71, 0.08);
+      --shadow-lg: 0 12px 32px rgba(11, 30, 71, 0.12);
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 16px;
+      --radius-xl: 20px;
+      --transition-fast: 120ms cubic-bezier(0.22, 1, 0.36, 1);
+      --transition-normal: 200ms cubic-bezier(0.22, 1, 0.36, 1);
+      --transition-slow: 300ms cubic-bezier(0.22, 1, 0.36, 1);
+      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
 
-    /* Accordion / Collapsible Sections */
-    .accordion-btn {
-      width: 100%;
+    html, body { height: 100%; overflow: hidden; }
+    body {
+      font-family: var(--font-sans);
+      background: var(--canvas);
+      color: var(--text-primary);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    /* Layout */
+    .app-layout { display: grid; grid-template-columns: 0 1fr; grid-template-rows: 64px 1fr; height: 100vh; transition: grid-template-columns var(--transition-normal); }
+    .app-layout.drawer-open { grid-template-columns: 280px 1fr; }
+
+    /* Top Header Bar */
+    .top-header {
+      grid-column: 1 / -1;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding: 12px 16px;
-      background: #0f172a;
-      border: 1px solid #334155;
-      border-radius: 10px;
-      color: #f8fafc;
-      font-size: 14px;
-      font-weight: 600;
-      cursor: pointer;
-      text-align: left;
-      transition: background 0.15s ease, border-color 0.15s ease;
-      margin-bottom: 10px;
+      height: 64px;
+      padding: 0 24px;
+      background: var(--canvas-elevated);
+      border-bottom: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+      z-index: 100;
     }
-    .accordion-btn:hover { background: #151d30; border-color: #475569; }
-    .accordion-btn:focus { outline: 2px solid #2563eb; outline-offset: -2px; }
-    .accordion-btn .accordion-icon {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 20px;
-      height: 20px;
-      flex-shrink: 0;
-      transition: transform 0.2s ease;
-      color: #94a3b8;
-    }
-    .accordion-btn[aria-expanded="true"] .accordion-icon { transform: rotate(180deg); }
-    .accordion-content {
-      display: none;
-      padding: 12px 16px 16px;
-    }
-    .accordion-content.open {
-      display: block;
-    }
-    .accordion-content .card { margin-top: 0; margin-bottom: 12px; }
 
-    /* Bookings toolbar inside accordion */
-    .bk-toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; align-items: center; }
-    .bk-search { flex: 1; min-width: 180px; }
-    .bk-filters { display: flex; flex-wrap: wrap; gap: 6px; }
-    .bk-filter { padding: 5px 10px; border-radius: 999px; border: 1px solid #334155; background: #1e293b; color: #cbd5e1; font-size: 11px; font-weight: 600; cursor: pointer; }
-    .bk-filter.active { background: #2563eb; border-color: #2563eb; color: #fff; }
-    .bk-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-    .bk-act-btn { padding: 6px 12px; border-radius: 8px; border: none; font-size: 11px; font-weight: 700; cursor: pointer; }
-    .bk-act-btn.confirm { background: #16a34a; color: #fff; }
-    .bk-act-btn.complete { background: #2563eb; color: #fff; }
-    .bk-act-btn.cancel { background: #dc2626; color: #fff; }
-    .bk-act-btn.whatsapp { background: #15803d; color: #fff; }
-    .bk-act-btn.receipt { background: #4f46e5; color: #fff; }
-    .bk-act-btn.upi { background: #7c3aed; color: #fff; }
-    .bk-act-btn.verify { background: #16a34a; color: #fff; }
+    .header-left, .header-center, .header-right { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .header-left { justify-content: flex-start; width: 33%; }
+    .header-center { justify-content: center; width: 34%; }
+    .header-right { justify-content: flex-end; width: 33%; }
+
+    /* 3-Dot Menu Button */
+    .menu-btn {
+      width: 40px; height: 40px;
+      display: flex; align-items: center; justify-content: center;
+      background: transparent; border: none; border-radius: var(--radius-md);
+      color: var(--text-secondary); cursor: pointer;
+      transition: all var(--transition-fast);
+      font-size: 20px; line-height: 1;
+      position: relative; overflow: hidden;
+    }
+    .menu-btn::before {
+      content: ''; position: absolute; inset: 0;
+      background: radial-gradient(circle at center, rgba(11,30,71,0.1) 0%, transparent 70%);
+      opacity: 0; transform: scale(0);
+      transition: opacity var(--transition-fast), transform var(--transition-fast);
+      border-radius: inherit;
+    }
+    .menu-btn:hover { color: var(--dark-blue); background: rgba(11,30,71,0.04); }
+    .menu-btn:active { transform: scale(0.92); }
+    .menu-btn:active::before { opacity: 1; transform: scale(2.5); transition: 0s; }
+    .menu-btn:focus-visible { outline: 2px solid var(--dark-blue); outline-offset: 2px; }
+
+    /* Logo */
+    .logo {
+      display: flex; align-items: center; gap: 10px;
+      font-size: 20px; font-weight: 700; color: var(--dark-blue);
+      text-decoration: none; cursor: pointer;
+      padding: 6px 12px; border-radius: var(--radius-md);
+      transition: all var(--transition-fast);
+      white-space: nowrap;
+    }
+    .logo:hover { color: var(--dark-blue-hover); background: rgba(11,30,71,0.04); }
+    .logo:active { transform: scale(0.98); }
+    .logo svg { width: 28px; height: 28px; flex-shrink: 0; }
+
+    /* Right side */
+    .status-badge {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px;
+      background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.25);
+      color: #059669; font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
+    }
+    .status-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: #10b981; flex-shrink: 0; animation: pulse 2s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+    .user-info { font-size: 13px; color: var(--text-secondary); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .btn-logout {
+      padding: 8px 16px; border-radius: var(--radius-md);
+      background: transparent; border: 1px solid var(--border);
+      color: var(--text-secondary); font-size: 13px; font-weight: 600;
+      cursor: pointer; transition: all var(--transition-fast);
+    }
+    .btn-logout:hover { background: #FEF2F2; border-color: #FECACA; color: #DC2626; }
+    .btn-logout:active { transform: scale(0.96); }
+
+    /* Drawer Backdrop */
+    .drawer-backdrop {
+      position: fixed; inset: 0; z-index: 90;
+      background: rgba(11, 30, 71, 0.35); backdrop-filter: blur(6px);
+      opacity: 0; visibility: hidden; pointer-events: none;
+      transition: opacity var(--transition-normal), visibility var(--transition-normal);
+    }
+    .app-layout.drawer-open .drawer-backdrop { opacity: 1; visibility: visible; pointer-events: auto; }
+
+    /* Left Drawer */
+    .left-drawer {
+      position: relative; z-index: 95;
+      background: var(--canvas-elevated);
+      border-right: 1px solid var(--border);
+      display: flex; flex-direction: column;
+      transform: translateX(-100%);
+      transition: transform var(--transition-slow);
+      overflow-y: auto;
+    }
+    .app-layout.drawer-open .left-drawer { transform: translateX(0); }
+
+    .drawer-header {
+      padding: 20px 24px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 10px;
+      font-size: 13px; font-weight: 600; color: var(--text-secondary);
+      text-transform: uppercase; letter-spacing: 0.06em;
+    }
+    .drawer-header svg { width: 18px; height: 18px; color: var(--dark-blue); }
+
+    .drawer-nav { flex: 1; padding: 16px 12px; display: flex; flex-direction: column; gap: 4px; }
+    .drawer-item {
+      display: flex; align-items: center; gap: 12px;
+      width: 100%; padding: 14px 16px; border: none; border-radius: var(--radius-md);
+      background: transparent; color: var(--text-primary);
+      font-size: 14px; font-weight: 500; text-align: left; cursor: pointer;
+      transition: all var(--transition-fast); position: relative; overflow: hidden;
+    }
+    .drawer-item::before {
+      content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+      width: 3px; height: 0; background: var(--dark-blue);
+      border-radius: 0 3px 3px 0; transition: height var(--transition-fast);
+      opacity: 0;
+    }
+    .drawer-item:hover { background: rgba(11,30,71,0.04); color: var(--dark-blue); }
+    .drawer-item:active { transform: scale(0.98); }
+    .drawer-item.active { background: rgba(11,30,71,0.08); color: var(--dark-blue); }
+    .drawer-item.active::before { height: 24px; opacity: 1; }
+    .drawer-item svg { width: 20px; height: 20px; flex-shrink: 0; color: var(--text-muted); transition: color var(--transition-fast); }
+    .drawer-item:hover svg, .drawer-item.active svg { color: var(--dark-blue); }
+    .drawer-item:focus-visible { outline: 2px solid var(--dark-blue); outline-offset: -2px; }
+
+    /* Main Content */
+    .main-content {
+      grid-column: 2; grid-row: 2;
+      overflow-y: auto; padding: 24px 32px;
+      max-width: 1200px; width: 100%;
+    }
+
+    /* Section Container */
+    .section { display: none; animation: sectionEnter var(--transition-normal) forwards; }
+    .section.active { display: block; }
+    @keyframes sectionEnter {
+      from { opacity: 0; transform: translateY(12px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Overview & Stats Section */
+    .overview-grid {
+      display: grid; grid-template-columns: 1fr; gap: 20px;
+    }
+
+    /* Revenue Hero Card */
+    .revenue-hero {
+      background: linear-gradient(135deg, var(--dark-blue) 0%, var(--dark-blue-hover) 100%);
+      border-radius: var(--radius-xl); padding: 32px; color: #fff;
+      position: relative; overflow: hidden;
+      box-shadow: var(--shadow-lg);
+    }
+    .revenue-hero::before {
+      content: ''; position: absolute; top: -50%; right: -20%;
+      width: 300px; height: 300px;
+      background: radial-gradient(circle, rgba(255,255,255,0.08) 0%, transparent 70%);
+      pointer-events: none;
+    }
+    .revenue-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 24px; position: relative; z-index: 1; }
+    .revenue-title { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; opacity: 0.8; }
+    .revenue-period { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: rgba(255,255,255,0.1); border-radius: 999px; font-size: 12px; font-weight: 500; }
+    .revenue-main { position: relative; z-index: 1; }
+    .revenue-amount { font-size: 48px; font-weight: 800; line-height: 1.1; letter-spacing: -0.02em; margin-bottom: 8px; }
+    .revenue-change { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 500; opacity: 0.9; }
+    .revenue-change.positive { color: #86EFAC; }
+    .revenue-breakdown { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 32px; position: relative; z-index: 1; }
+    .revenue-stat { text-align: center; }
+    .revenue-stat-value { font-size: 24px; font-weight: 700; line-height: 1.2; }
+    .revenue-stat-label { font-size: 11px; font-weight: 500; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.7; margin-top: 4px; }
+
+    /* KPI Cards 2x2 */
+    .kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+    .kpi-card {
+      background: var(--canvas-elevated); border: 1px solid var(--border);
+      border-radius: var(--radius-lg); padding: 20px;
+      display: flex; flex-direction: column; gap: 12px;
+      transition: all var(--transition-fast);
+      position: relative; overflow: hidden;
+    }
+    .kpi-card:hover { box-shadow: var(--shadow-md); transform: translateY(-2px); }
+    .kpi-card::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 3px; }
+    .kpi-card.mint::before { background: linear-gradient(90deg, #10B981, #34D399); }
+    .kpi-card.peach::before { background: linear-gradient(90deg, #F59E0B, #FBBF24); }
+    .kpi-card.sky::before { background: linear-gradient(90deg, #3B82F6, #60A5FA); }
+    .kpi-card.rose::before { background: linear-gradient(90deg, #EC4899, #F472B6); }
+    .kpi-header { display: flex; justify-content: space-between; align-items: flex-start; }
+    .kpi-icon { width: 40px; height: 40px; border-radius: var(--radius-md); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .kpi-card.mint .kpi-icon { background: rgba(16,185,129,0.12); color: #10B981; }
+    .kpi-card.peach .kpi-icon { background: rgba(245,158,11,0.12); color: #F59E0B; }
+    .kpi-card.sky .kpi-icon { background: rgba(59,130,246,0.12); color: #3B82F6; }
+    .kpi-card.rose .kpi-icon { background: rgba(236,72,153,0.12); color: #EC4899; }
+    .kpi-icon svg { width: 20px; height: 20px; }
+    .kpi-trend { font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 999px; }
+    .kpi-trend.positive { background: rgba(16,185,129,0.12); color: #059669; }
+    .kpi-trend.negative { background: rgba(239,68,68,0.12); color: #DC2626; }
+    .kpi-body { display: flex; flex-direction: column; gap: 4px; }
+    .kpi-value { font-size: 28px; font-weight: 800; line-height: 1.1; color: var(--text-primary); }
+    .kpi-label { font-size: 12px; color: var(--text-secondary); font-weight: 500; }
+
+    /* Recent Bookings */
+    .recent-section { background: var(--canvas-elevated); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
+    .section-header { display: flex; justify-content: space-between; align-items: center; padding: 20px 24px; border-bottom: 1px solid var(--border); }
+    .section-title { font-size: 16px; font-weight: 700; color: var(--text-primary); }
+    .section-link { font-size: 13px; font-weight: 600; color: var(--dark-blue); text-decoration: none; display: flex; align-items: center; gap: 4px; transition: color var(--transition-fast); }
+    .section-link:hover { color: var(--dark-blue-hover); }
+    .section-link:active { transform: scale(0.98); }
+    .bookings-list { max-height: 360px; overflow-y: auto; }
+    .booking-row { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 16px; align-items: center; padding: 16px 24px; border-bottom: 1px solid var(--border); transition: background var(--transition-fast); }
+    .booking-row:last-child { border-bottom: none; }
+    .booking-row:hover { background: rgba(11,30,71,0.02); }
+    .booking-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .booking-name { font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .booking-detail { font-size: 12px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .booking-time { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+    .badge { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+    .badge.confirmed { background: rgba(16,185,129,0.12); color: #059669; }
+    .badge.cancelled { background: rgba(239,68,68,0.12); color: #DC2626; }
+    .badge.pending { background: rgba(245,158,11,0.12); color: #D97706; }
+    .badge.pending_advance { background: rgba(249,115,22,0.12); color: #EA580C; }
+    .booking-actions { display: flex; gap: 8px; }
+    .btn-icon { width: 36px; height: 36px; border-radius: var(--radius-md); display: flex; align-items: center; justify-content: center; border: 1px solid var(--border); background: var(--canvas-elevated); color: var(--text-secondary); cursor: pointer; transition: all var(--transition-fast); }
+    .btn-icon:hover { background: var(--dark-blue); border-color: var(--dark-blue); color: #fff; transform: scale(1.05); }
+    .btn-icon:active { transform: scale(0.95); }
+    .btn-icon svg { width: 16px; height: 16px; }
+    .empty-state { padding: 48px 24px; text-align: center; color: var(--text-muted); }
+
+    /* Back to Overview Button */
+    .back-btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 10px 16px; margin-bottom: 20px;
+      background: transparent; border: 1px solid var(--border);
+      border-radius: var(--radius-md); color: var(--text-secondary);
+      font-size: 13px; font-weight: 600; cursor: pointer;
+      transition: all var(--transition-fast);
+    }
+    .back-btn:hover { background: var(--dark-blue); border-color: var(--dark-blue); color: #fff; transform: translateX(-2px); }
+    .back-btn:active { transform: scale(0.98); }
+    .back-btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+
+    /* Chat Section */
+    .chat-container { display: grid; grid-template-columns: 320px 1fr; gap: 20px; height: calc(100vh - 140px); min-height: 600px; }
+    .chat-sidebar { background: var(--canvas-elevated); border: 1px solid var(--border); border-radius: var(--radius-lg); display: flex; flex-direction: column; overflow: hidden; }
+    .chat-main { background: var(--canvas-elevated); border: 1px solid var(--border); border-radius: var(--radius-lg); display: flex; flex-direction: column; overflow: hidden; }
+    .panel-header { padding: 16px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; }
+    .panel-title { font-size: 14px; font-weight: 700; color: var(--text-primary); }
+    .business-select { flex: 1; max-width: 280px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--canvas); color: var(--text-primary); font-size: 13px; cursor: pointer; transition: all var(--transition-fast); }
+    .business-select:focus { outline: 2px solid var(--dark-blue); outline-offset: -2px; border-color: var(--dark-blue); }
+    .chat-messages { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 16px; }
+    .message { display: flex; gap: 10px; max-width: 85%; animation: msgEnter 0.2s ease-out; }
+    @keyframes msgEnter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+    .message.bot { align-self: flex-start; }
+    .message.user { align-self: flex-end; flex-direction: row-reverse; }
+    .message-avatar { width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 13px; }
+    .message.bot .message-avatar { background: var(--dark-blue); color: #fff; }
+    .message.user .message-avatar { background: var(--text-muted); color: #fff; }
+    .message-content { padding: 12px 16px; border-radius: var(--radius-lg); line-height: 1.5; font-size: 14px; }
+    .message.bot .message-content { background: var(--canvas); color: var(--text-primary); border-bottom-left-radius: 4px; }
+    .message.user .message-content { background: var(--dark-blue); color: #fff; border-bottom-right-radius: 4px; }
+    .chat-input-area { padding: 16px 20px; border-top: 1px solid var(--border); display: flex; gap: 10px; }
+    .chat-input { flex: 1; padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--canvas); color: var(--text-primary); font-size: 14px; transition: all var(--transition-fast); }
+    .chat-input:focus { outline: 2px solid var(--dark-blue); outline-offset: -2px; border-color: var(--dark-blue); }
+    .btn-send { width: 44px; height: 44px; border-radius: var(--radius-md); background: var(--dark-blue); border: none; color: #fff; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all var(--transition-fast); }
+    .btn-send:hover { background: var(--dark-blue-hover); transform: scale(1.05); }
+    .btn-send:active { transform: scale(0.95); }
+    .btn-send svg { width: 18px; height: 18px; }
+
+    /* Bookings Section */
+    .bookings-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+    .search-box { flex: 1; min-width: 240px; position: relative; }
+    .search-box input { width: 100%; padding: 10px 14px 10px 40px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--canvas); color: var(--text-primary); font-size: 13px; transition: all var(--transition-fast); }
+    .search-box input:focus { outline: 2px solid var(--dark-blue); outline-offset: -2px; border-color: var(--dark-blue); }
+    .search-box svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; color: var(--text-muted); pointer-events: none; }
+    .filter-group { display: flex; gap: 8px; flex-wrap: wrap; }
+    .filter-btn { padding: 8px 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--canvas-elevated); color: var(--text-secondary); font-size: 12px; font-weight: 600; cursor: pointer; transition: all var(--transition-fast); }
+    .filter-btn:hover { background: var(--dark-blue); border-color: var(--dark-blue); color: #fff; }
+    .filter-btn.active { background: var(--dark-blue); border-color: var(--dark-blue); color: #fff; }
+    .filter-btn:active { transform: scale(0.96); }
 
     /* Admin Setup Center */
-    .setup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
-    .setup-grid.full { grid-column: 1 / -1; }
-    .tab-buttons { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
-    .tab-btn { padding: 8px 16px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; color: #cbd5e1; cursor: pointer; font-size: 13px; font-weight: 600; }
-    .tab-btn.active { background: #2563eb; color: #fff; border-color: #2563eb; }
-    .tab-panel { display: none; }
-    .tab-panel.active { display: block; }
-    .form-row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
-    .form-row > * { flex: 1; min-width: 200px; }
-    .service-row, .staff-row, .timeoff-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; align-items: center; padding: 8px; background: #0f172a; border: 1px solid #334155; border-radius: 8px; }
-    .service-row > *, .staff-row > *, .timeoff-row > * { flex: 1; min-width: 120px; }
-    .service-row input, .staff-row input, .timeoff-row input { margin-top: 0 !important; width: auto; flex: 1; }
-    .timeoff-row input[type="date"] { width: 160px; }
-    .remove-btn { background: #dc2626; color: #fff; border: none; padding: 4px 8px; border-radius: 6px; cursor: pointer; font-size: 11px; }
+    .admin-grid { display: grid; grid-template-columns: 280px 1fr; gap: 20px; height: calc(100vh - 140px); min-height: 600px; }
+    .admin-sidebar { background: var(--canvas-elevated); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow-y: auto; }
+    .admin-tabs { padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+    .admin-tab { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 16px; border: none; border-radius: var(--radius-md); background: transparent; color: var(--text-secondary); font-size: 13px; font-weight: 500; text-align: left; cursor: pointer; transition: all var(--transition-fast); position: relative; }
+    .admin-tab::before { content: ''; position: absolute; left: 0; top: 50%; transform: translateY(-50%); width: 3px; height: 0; background: var(--dark-blue); border-radius: 0 3px 3px 0; transition: height var(--transition-fast); opacity: 0; }
+    .admin-tab:hover { background: rgba(11,30,71,0.04); color: var(--dark-blue); }
+    .admin-tab.active { background: rgba(11,30,71,0.08); color: var(--dark-blue); }
+    .admin-tab.active::before { height: 20px; opacity: 1; }
+    .admin-tab svg { width: 18px; height: 18px; flex-shrink: 0; color: var(--text-muted); transition: color var(--transition-fast); }
+    .admin-tab:hover svg, .admin-tab.active svg { color: var(--dark-blue); }
+    .admin-content { flex: 1; overflow-y: auto; padding: 24px; }
+    .admin-panel { display: none; animation: sectionEnter var(--transition-normal) forwards; }
+    .admin-panel.active { display: block; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .form-field { display: flex; flex-direction: column; gap: 6px; }
+    .form-field.full { grid-column: 1 / -1; }
+    .form-field label { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+    .form-field input, .form-field select, .form-field textarea { padding: 10px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--canvas-elevated); color: var(--text-primary); font-size: 13px; font-family: inherit; transition: all var(--transition-fast); }
+    .form-field input:focus, .form-field select:focus, .form-field textarea:focus { outline: 2px solid var(--dark-blue); outline-offset: -2px; border-color: var(--dark-blue); }
+    .form-field textarea { min-height: 80px; resize: vertical; }
+    .btn-primary { padding: 12px 24px; border-radius: var(--radius-md); background: var(--dark-blue); border: none; color: #fff; font-size: 13px; font-weight: 600; cursor: pointer; transition: all var(--transition-fast); display: inline-flex; align-items: center; gap: 8px; }
+    .btn-primary:hover { background: var(--dark-blue-hover); transform: translateY(-1px); box-shadow: var(--shadow-md); }
+    .btn-primary:active { transform: scale(0.98); }
+    .btn-ghost { padding: 12px 24px; border-radius: var(--radius-md); background: transparent; border: 1px solid var(--border); color: var(--text-secondary); font-size: 13px; font-weight: 600; cursor: pointer; transition: all var(--transition-fast); }
+    .btn-ghost:hover { background: var(--dark-blue); border-color: var(--dark-blue); color: #fff; }
+    .btn-ghost:active { transform: scale(0.98); }
+    .checkbox-field { display: flex; align-items: center; gap: 10px; padding: 10px 0; }
+    .checkbox-field input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--dark-blue); cursor: pointer; }
+    .checkbox-field label { font-size: 13px; color: var(--text-primary); cursor: pointer; margin: 0; }
+
+    /* Services / Staff lists */
+    .list-container { display: flex; flex-direction: column; gap: 10px; }
+    .list-item { display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius-md); transition: all var(--transition-fast); }
+    .list-item:hover { border-color: var(--border-hover); }
+    .list-item input { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-primary); font-size: 13px; transition: all var(--transition-fast); }
+    .list-item input:focus { outline: 2px solid var(--dark-blue); outline-offset: -2px; border-color: var(--dark-blue); background: var(--canvas-elevated); }
+    .list-item .price-input { width: 100px; text-align: right; }
+    .list-item .duration-input { width: 100px; text-align: right; }
+    .btn-remove { width: 32px; height: 32px; border-radius: var(--radius-sm); background: transparent; border: 1px solid var(--border); color: var(--text-muted); cursor: pointer; display: flex; align-items: center; justify-content: center; transition: all var(--transition-fast); flex-shrink: 0; }
+    .btn-remove:hover { background: #FEF2F2; border-color: #FECACA; color: #DC2626; transform: scale(1.05); }
+    .btn-remove:active { transform: scale(0.95); }
+    .btn-remove svg { width: 14px; height: 14px; }
+    .add-row { display: flex; gap: 12px; margin-top: 16px; padding-top: 16px; border-top: 1px dashed var(--border); }
+    .add-row input { flex: 1; min-width: 0; }
+    .add-row .price-input { width: 100px; }
+    .add-row .duration-input { width: 100px; }
+
+    /* Working Hours */
+    .hours-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+    .hour-card { padding: 16px; background: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius-md); }
+    .hour-day { font-weight: 600; text-transform: capitalize; margin-bottom: 10px; color: var(--text-primary); }
+    .hour-row { display: flex; gap: 8px; align-items: center; }
+    .hour-row label { font-size: 12px; color: var(--text-secondary); display: flex; align-items: center; gap: 6px; cursor: pointer; }
+    .hour-row input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--dark-blue); }
+    .hour-row input[type="time"] { flex: 1; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--canvas-elevated); color: var(--text-primary); font-size: 12px; }
 
     /* UPI Section */
-    .upi-section { background: #0f172a; padding: 16px; border-radius: 10px; border: 1px solid #334155; margin-top: 12px; }
-    .upi-link { display: inline-block; margin-top: 8px; padding: 8px 16px; background: #7c3aed; color: #fff; border-radius: 8px; text-decoration: none; font-weight: 600; }
+    .upi-card { background: var(--canvas); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 20px; margin-top: 16px; }
+    .upi-link-display { font-family: monospace; font-size: 12px; background: var(--canvas-elevated); padding: 12px; border-radius: var(--radius-md); border: 1px solid var(--border); word-break: break-all; margin: 12px 0; }
 
-    /* Mobile */
-    @media (max-width: 768px) {
-      body { padding: 10px; font-size: 14px; }
-      .row { flex-direction: column; }
-      .row > * { width: 100%; }
+    /* Add Business Section */
+    .add-biz-form { max-width: 640px; }
+    .add-biz-form .form-grid { grid-template-columns: 1fr; }
+
+    /* Mobile Responsive */
+    @media (max-width: 1024px) {
+      .chat-container, .admin-grid { grid-template-columns: 1fr; }
+      .chat-sidebar, .admin-sidebar { position: absolute; left: 0; top: 64px; bottom: 0; width: 320px; z-index: 50; transform: translateX(-100%); transition: transform var(--transition-normal); box-shadow: var(--shadow-lg); border-radius: 0 0 var(--radius-lg) 0; }
+      .chat-sidebar.open, .admin-sidebar.open { transform: translateX(0); }
+      .kpi-grid { grid-template-columns: 1fr; }
+      .revenue-breakdown { grid-template-columns: 1fr; }
+      .booking-row { grid-template-columns: 1fr; gap: 8px; }
+      .booking-actions { justify-content: flex-end; }
+      .main-content { padding: 16px; }
     }
+
+    @media (max-width: 640px) {
+      .top-header { padding: 0 16px; }
+      .header-left, .header-center, .header-right { width: auto; }
+      .header-center { order: -1; width: 100%; justify-content: center; margin-bottom: 8px; }
+      .user-info { display: none; }
+      .revenue-amount { font-size: 36px; }
+      .kpi-value { font-size: 24px; }
+    }
+
+    /* Reduced Motion */
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+    }
+
+    /* Focus visible polyfill */
+    :focus:not(:focus-visible) { outline: none; }
+    :focus-visible { outline: 2px solid var(--dark-blue); outline-offset: 2px; }
   </style>
-  <style id="sb-mobile-css">*{box-sizing:border-box;}html,body{max-width:100vw;overflow-x:hidden;}@media(max-width:768px){body{padding:10px!important;font-size:14px!important;}header,main,section,div,form{max-width:100%!important;}[style*="grid-template-columns"],.grid,.row{grid-template-columns:1fr!important;}input,select,textarea,button{width:100%!important;font-size:15px!important;padding:12px!important;}}</style>
 </head>
 <body>
-  <div class="container">
-    <div class="header">
-      <div>
-        <h1>Smart Booking</h1>
-        <div class="subtitle">Enterprise Booking & Support SaaS — Dark Dashboard</div>
+  <div class="app-layout" id="appLayout">
+    <!-- Drawer Backdrop -->
+    <div class="drawer-backdrop" id="drawerBackdrop" aria-hidden="true"></div>
+
+    <!-- Top Header Bar -->
+    <header class="top-header" role="banner">
+      <div class="header-left">
+        <button type="button" class="menu-btn" id="menuBtn" aria-label="Open navigation menu" aria-expanded="false" aria-controls="leftDrawer">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="6" x2="20" y2="6"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="18" x2="20" y2="18"></line>
+          </svg>
+        </button>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <span style="font-size:11px;font-weight:700;color:#34d399;background:rgba(16,185,129,.14);border:1px solid rgba(52,211,153,.35);padding:4px 10px;border-radius:999px;">● Cloud Synced</span>
-        <span style="font-size:13px;color:#94a3b8;">Welcome, ${user.email}</span>
-        <button type="button" onclick="logout()" style="padding:6px 10px;background:#dc2626;color:#fff;border:none;border-radius:8px;font-size:12px;cursor:pointer;">Logout</button>
+
+      <div class="header-center">
+        <a href="#" class="logo" id="logoBtn" aria-label="Smart Booking - Back to Overview">
+          <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <rect width="32" height="32" rx="8" fill="#0B1E47"/>
+            <path d="M10 10L16 16L22 10" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M16 16V22" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
+          </svg>
+          Smart Booking
+        </a>
       </div>
-    </div>
 
-    <!-- 1. OVERVIEW & STATS -->
-    <button type="button" class="accordion-btn" aria-expanded="false" aria-controls="acc-overview" data-target="acc-overview">
-      <span>📊 Overview & Stats</span>
-      <span class="accordion-icon">▼</span>
-    </button>
-    <div id="acc-overview" class="accordion-content">
-      <div class="card" style="display:grid;grid-template-columns:repeat(4,1fr);gap:12px;">
-        <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:14px;">
-          <div style="font-size:11px;color:#94a3b8;font-weight:700;text-transform:uppercase;letter-spacing:.06em;">Active Businesses</div>
-          <div style="font-size:28px;font-weight:800;color:#f8fafc;margin-top:4px;" id="statBiz">—</div>
-        </div>
-        <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:14px;">
-          <div style="font-size:11px;color:#94a3b8;font-weight:700;text-transform:uppercase;letter-spacing:.06em;">Total Bookings</div>
-          <div style="font-size:28px;font-weight:800;color:#f8fafc;margin-top:4px;" id="statBookings">—</div>
-        </div>
-        <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:14px;">
-          <div style="font-size:11px;color:#94a3b8;font-weight:700;text-transform:uppercase;letter-spacing:.06em;">WhatsApp Alerts</div>
-          <div style="font-size:28px;font-weight:800;color:#34d399;margin-top:4px;">Enabled</div>
-        </div>
-        <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:14px;">
-          <div style="font-size:11px;color:#94a3b8;font-weight:700;text-transform:uppercase;letter-spacing:.06em;">AI Engine</div>
-          <div style="font-size:28px;font-weight:800;color:#6366f1;margin-top:4px;">24/7</div>
-        </div>
+      <div class="header-right">
+        <span class="status-badge" aria-label="System status">Cloud Synced</span>
+        <span class="user-info" id="userEmail">${user.email}</span>
+        <button type="button" class="btn-logout" onclick="logout()">Logout</button>
       </div>
-    </div>
+    </header>
 
-    <!-- 2. CHAT & BUSINESS SELECTOR -->
-    <button type="button" class="accordion-btn" aria-expanded="false" aria-controls="acc-chat" data-target="acc-chat">
-      <span>💬 Chat & Business Selector</span>
-      <span class="accordion-icon">▼</span>
-    </button>
-    <div id="acc-chat" class="accordion-content">
-      <div class="card">
-        <label style="margin-top:0;"><b>Select Active Business:</b></label>
-        <select id="bizSelect" onchange="resetChat()"></select>
-        <button id="copyLinkBtn" type="button" onclick="copyClientLink()" style="margin-top:8px;width:100%;padding:10px;background:#0f172a;color:#38bdf8;border:1px solid #38bdf8;border-radius:8px;font-weight:bold;cursor:pointer;">🔗 Copy Client Shareable Chat Link</button>
-        <div id="chatBox"></div>
-        <div style="display: flex; gap: 8px;">
-          <input id="msgInput" placeholder="Type your message here..." style="margin-top:0;" onkeypress="if(event.key==='Enter') sendMsg()">
-          <button class="primary" id="sendBtn" onclick="sendMsg()" style="width: 90px; margin-top:0;">Send</button>
-        </div>
+    <!-- Left Slide-Out Drawer -->
+    <aside class="left-drawer" id="leftDrawer" role="navigation" aria-label="Main navigation">
+      <div class="drawer-header">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="3" width="18" height="18" rx="2"/>
+          <path d="M9 9h6v6H9z"/>
+        </svg>
+        Navigation
       </div>
-    </div>
+      <nav class="drawer-nav" aria-label="Main sections">
+        <button type="button" class="drawer-item active" data-section="overview" aria-current="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1"/>
+            <rect x="14" y="3" width="7" height="7" rx="1"/>
+            <rect x="3" y="14" width="7" height="7" rx="1"/>
+            <rect x="14" y="14" width="7" height="7" rx="1"/>
+          </svg>
+          Overview & Stats
+        </button>
+        <button type="button" class="drawer-item" data-section="chat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+          </svg>
+          Chat & Business Selector
+        </button>
+        <button type="button" class="drawer-item" data-section="bookings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/>
+            <line x1="16" y1="2" x2="16" y2="6"/>
+            <line x1="8" y1="2" x2="8" y2="6"/>
+            <line x1="3" y1="10" x2="21" y2="10"/>
+          </svg>
+          Saved Bookings & Orders
+        </button>
+        <button type="button" class="drawer-item" data-section="admin">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          Admin Setup Center
+        </button>
+        <button type="button" class="drawer-item" data-section="addbiz">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="5" x2="12" y2="19"/>
+            <line x1="5" y1="12" x2="19" y2="12"/>
+          </svg>
+          + Add Business
+        </button>
+      </nav>
+    </aside>
 
-    <!-- 3. SAVED BOOKINGS & ORDERS (with toolbar inside) -->
-    <button type="button" class="accordion-btn" aria-expanded="false" aria-controls="acc-bookings" data-target="acc-bookings">
-      <span>📋 Saved Bookings & Orders</span>
-      <span class="accordion-icon">▼</span>
-    </button>
-    <div id="acc-bookings" class="accordion-content">
-      <div class="card">
-        <div class="bk-toolbar">
-          <input type="search" id="bkSearch" class="bk-search" placeholder="Search name, phone, ID..." oninput="filterBookings()">
-          <div class="bk-filters">
-            <button type="button" class="bk-filter active" data-status="all" onclick="setBookingFilter('all')">All</button>
-            <button type="button" class="bk-filter" data-status="confirmed" onclick="setBookingFilter('confirmed')">Confirmed</button>
-            <button type="button" class="bk-filter" data-status="cancelled" onclick="setBookingFilter('cancelled')">Cancelled</button>
-            <button type="button" class="bk-filter" data-status="pending" onclick="setBookingFilter('pending')">Pending</button>
-            <button type="button" class="bk-filter" data-status="pending_advance" onclick="setBookingFilter('pending_advance')">Pending Advance</button>
-          </div>
-        </div>
-        <div id="recordsBox" style="max-height: 420px; overflow-y: auto;"></div>
-      </div>
-    </div>
-
-    <!-- 4. ADMIN SETUP CENTER (Enhanced) -->
-    <button type="button" class="accordion-btn" aria-expanded="false" aria-controls="acc-admin-setup" data-target="acc-admin-setup">
-      <span>⚙️ Admin Setup Center</span>
-      <span class="accordion-icon">▼</span>
-    </button>
-    <div id="acc-admin-setup" class="accordion-content">
-      <div class="card">
-        <h3 class="card-title">Admin Setup Center</h3>
-        
-        <!-- Business Selector -->
-        <div style="margin-bottom: 16px;">
-          <label style="font-weight: 600; margin-bottom: 8px; display: block;">Select Business to Configure:</label>
-          <select id="configBizSelect" onchange="loadBusinessConfig()" style="width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 14px;"></select>
-        </div>
-
-        <div class="tab-buttons" id="configTabs">
-          <button type="button" class="tab-btn active" data-tab="profile">👤 Profile</button>
-          <button type="button" class="tab-btn" data-tab="whatsapp">💬 WhatsApp</button>
-          <button type="button" class="tab-btn" data-tab="services">🛠 Services & Pricing</button>
-          <button type="button" class="tab-btn" data-tab="staff">👥 Staff</button>
-          <button type="button" class="tab-btn" data-tab="hours">🕐 Hours & Time Off</button>
-          <button type="button" class="tab-btn" data-tab="upi">💳 UPI & Advance</button>
-        </div>
-
-        <!-- Profile Tab -->
-        <div id="tab-profile" class="tab-panel active">
-          <div class="card">
-            <h3 class="card-title">Admin & Business Profile</h3>
-            <div class="setup-grid">
-              <div>
-                <label>Admin Name</label>
-                <input id="cfgAdminName" placeholder="Your name">
-              </div>
-              <div>
-                <label>Business Name</label>
-                <input id="cfgBusinessName" placeholder="Business name">
-              </div>
-              <div>
-                <label>Contact Phone</label>
-                <input id="cfgContactPhone" placeholder="+91 98765 43210" type="tel">
-              </div>
-              <div>
-                <label>Contact Email</label>
-                <input id="cfgContactEmail" placeholder="contact@business.com" type="email">
-              </div>
-              <div class="setup-grid full">
-                <label>Address</label>
-                <textarea id="cfgAddress" rows="2" placeholder="Full business address"></textarea>
-              </div>
-              <div class="setup-grid full">
-                <label>Business Bio / Tagline</label>
-                <textarea id="cfgBio" rows="2" placeholder="Short description for customers"></textarea>
+    <!-- Main Content -->
+    <main class="main-content" role="main" id="mainContent">
+      <!-- Overview & Stats Section (Default) -->
+      <section class="section active" id="section-overview" aria-labelledby="overview-title">
+        <div class="overview-grid">
+          <!-- Revenue Hero Card -->
+          <article class="revenue-hero" aria-label="Revenue overview">
+            <div class="revenue-header">
+              <span class="revenue-title">Total Revenue</span>
+              <span class="revenue-period">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10"/>
+                  <polyline points="12 6 12 12 16 14"/>
+                </svg>
+                This Month
+              </span>
+            </div>
+            <div class="revenue-main">
+              <div class="revenue-amount" id="revenueTotal">₹0</div>
+              <div class="revenue-change positive" id="revenueChange">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 6 13.5 15.5 8.5 10.5"/></svg>
+                <span id="revenueChangeText">—</span>
               </div>
             </div>
+            <div class="revenue-breakdown">
+              <div class="revenue-stat">
+                <div class="revenue-stat-value" id="statConfirmed">0</div>
+                <div class="revenue-stat-label">Confirmed</div>
+              </div>
+              <div class="revenue-stat">
+                <div class="revenue-stat-value" id="statPending">0</div>
+                <div class="revenue-stat-label">Pending</div>
+              </div>
+              <div class="revenue-stat">
+                <div class="revenue-stat-value" id="statBusinesses">0</div>
+                <div class="revenue-stat-label">Businesses</div>
+              </div>
+            </div>
+          </article>
+
+          <!-- KPI Cards 2x2 -->
+          <div class="kpi-grid" role="list" aria-label="Key metrics">
+            <article class="kpi-card mint" role="listitem">
+              <div class="kpi-header">
+                <div class="kpi-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                  </svg>
+                </div>
+                <span class="kpi-trend positive" id="trendBookings">+0%</span>
+              </div>
+              <div class="kpi-body">
+                <div class="kpi-value" id="kpiBookings">0</div>
+                <div class="kpi-label">Total Bookings</div>
+              </div>
+            </article>
+            <article class="kpi-card peach" role="listitem">
+              <div class="kpi-header">
+                <div class="kpi-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                    <circle cx="9" cy="7" r="4"/>
+                    <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+                    <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                  </svg>
+                </div>
+                <span class="kpi-trend positive" id="trendCustomers">+0%</span>
+              </div>
+              <div class="kpi-body">
+                <div class="kpi-value" id="kpiCustomers">0</div>
+                <div class="kpi-label">Unique Customers</div>
+              </div>
+            </article>
+            <article class="kpi-card sky" role="listitem">
+              <div class="kpi-header">
+                <div class="kpi-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="10"/>
+                    <path d="M12 6v6l4 2"/>
+                  </svg>
+                </div>
+                <span class="kpi-trend positive" id="trendWhatsApp">+0%</span>
+              </div>
+              <div class="kpi-body">
+                <div class="kpi-value" id="kpiWhatsApp">0</div>
+                <div class="kpi-label">WhatsApp Sent</div>
+              </div>
+            </article>
+            <article class="kpi-card rose" role="listitem">
+              <div class="kpi-header">
+                <div class="kpi-icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+                    <path d="M3.27 6.96L12 12.01l8.73-5.05"/>
+                    <path d="M12 22.08V12"/>
+                  </svg>
+                </div>
+                <span class="kpi-trend positive" id="trendAI">24/7</span>
+              </div>
+              <div class="kpi-body">
+                <div class="kpi-value" id="kpiAI">Active</div>
+                <div class="kpi-label">AI Engine</div>
+              </div>
+            </article>
           </div>
 
-          <!-- WhatsApp Tab -->
-          <div id="tab-whatsapp" class="tab-panel">
-            <div class="card">
-              <h3 class="card-title">WhatsApp Settings</h3>
-              <div class="setup-grid">
-                <div>
-                  <label>Business WhatsApp Number (with country code)</label>
-                  <input id="cfgWaNumber" placeholder="919876543210" type="tel">
+          <!-- Recent Bookings -->
+          <article class="recent-section" aria-labelledby="recent-title">
+            <header class="section-header">
+              <h2 class="section-title" id="recent-title">Recent Bookings</h2>
+              <a href="#" class="section-link" onclick="switchSection('bookings'); return false;">
+                View All
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="5" y1="12" x2="19" y2="12"/>
+                  <polyline points="12 5 19 12 12 19"/>
+                </svg>
+              </a>
+            </header>
+            <div class="bookings-list" id="recentBookingsList">
+              <div class="empty-state" id="emptyRecent">
+                <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="margin-bottom: 12px; opacity: 0.4;" aria-hidden="true">
+                  <rect x="3" y="4" width="18" height="18" rx="2" ry="2"/>
+                  <line x1="16" y1="2" x2="16" y2="6"/>
+                  <line x1="8" y1="2" x2="8" y2="6"/>
+                  <line x1="3" y1="10" x2="21" y2="10"/>
+                </svg>
+                <p style="font-size: 14px; font-weight: 500; color: var(--text-secondary); margin-bottom: 4px;">No bookings yet</p>
+                <p style="font-size: 12px;">New bookings will appear here</p>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- Chat & Business Selector Section -->
+      <section class="section" id="section-chat" aria-labelledby="chat-title">
+        <button type="button" class="back-btn" onclick="switchSection('overview')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="19" y1="12" x2="5" y2="12"/>
+            <polyline points="12 19 5 12 12 5"/>
+          </svg>
+          Back to Overview
+        </button>
+        <div class="chat-container">
+          <aside class="chat-sidebar" id="chatSidebar" aria-label="Business selector">
+            <header class="panel-header">
+              <h3 class="panel-title">Business Selector</h3>
+            </header>
+            <div style="padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; flex: 1;">
+              <div class="form-field">
+                <label for="bizSelect">Active Business</label>
+                <select id="bizSelect" class="business-select" onchange="resetChat()"></select>
+              </div>
+              <button type="button" class="btn-primary" onclick="copyClientLink()" style="width: 100%; justify-content: center;">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                </svg>
+                Copy Client Link
+              </button>
+            </div>
+          </aside>
+          <div class="chat-main">
+            <header class="panel-header">
+              <h3 class="panel-title" id="chat-title">Chat Assistant</h3>
+            </header>
+            <div class="chat-messages" id="chatBox" role="log" aria-live="polite"></div>
+            <div class="chat-input-area">
+              <input type="text" class="chat-input" id="msgInput" placeholder="Type your message..." onkeypress="if(event.key==='Enter') sendMsg()" aria-label="Message input">
+              <button type="button" class="btn-send" onclick="sendMsg()" aria-label="Send message">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="22" y1="2" x2="11" y2="13"/>
+                  <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Saved Bookings & Orders Section -->
+      <section class="section" id="section-bookings" aria-labelledby="bookings-title">
+        <button type="button" class="back-btn" onclick="switchSection('overview')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="19" y1="12" x2="5" y2="12"/>
+            <polyline points="12 19 5 12 12 5"/>
+          </svg>
+          Back to Overview
+        </button>
+        <div class="bookings-toolbar">
+          <div class="search-box" style="flex: 1; min-width: 280px;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input type="search" id="bkSearch" placeholder="Search name, phone, ID..." oninput="filterBookings()" aria-label="Search bookings">
+          </div>
+          <div class="filter-group">
+            <button type="button" class="filter-btn active" data-status="all" onclick="setBookingFilter('all')">All</button>
+            <button type="button" class="filter-btn" data-status="confirmed" onclick="setBookingFilter('confirmed')">Confirmed</button>
+            <button type="button" class="filter-btn" data-status="cancelled" onclick="setBookingFilter('cancelled')">Cancelled</button>
+            <button type="button" class="filter-btn" data-status="pending" onclick="setBookingFilter('pending')">Pending</button>
+            <button type="button" class="filter-btn" data-status="pending_advance" onclick="setBookingFilter('pending_advance')">Pending Advance</button>
+          </div>
+        </div>
+        <div class="bookings-list" id="recordsBox" style="max-height: calc(100vh - 220px); overflow-y: auto;"></div>
+      </section>
+
+      <!-- Admin Setup Center Section -->
+      <section class="section" id="section-admin" aria-labelledby="admin-title">
+        <button type="button" class="back-btn" onclick="switchSection('overview')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="19" y1="12" x2="5" y2="12"/>
+            <polyline points="12 19 5 12 12 5"/>
+          </svg>
+          Back to Overview
+        </button>
+        <div class="admin-grid">
+          <aside class="admin-sidebar" id="adminSidebar" aria-label="Admin sections">
+            <nav class="admin-tabs" role="tablist">
+              <button type="button" class="admin-tab active" data-tab="profile" role="tab" aria-selected="true" aria-controls="admin-profile">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+                  <circle cx="12" cy="7" r="4"/>
+                </svg>
+                Profile
+              </button>
+              <button type="button" class="admin-tab" data-tab="whatsapp" role="tab" aria-selected="false" aria-controls="admin-whatsapp">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+                </svg>
+                WhatsApp
+              </button>
+              <button type="button" class="admin-tab" data-tab="services" role="tab" aria-selected="false" aria-controls="admin-services">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="7" height="7" rx="1"/>
+                  <rect x="14" y="3" width="7" height="7" rx="1"/>
+                  <rect x="3" y="14" width="7" height="7" rx="1"/>
+                  <rect x="14" y="14" width="7" height="7" rx="1"/>
+                </svg>
+                Services & Pricing
+              </button>
+              <button type="button" class="admin-tab" data-tab="staff" role="tab" aria-selected="false" aria-controls="admin-staff">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
+                  <circle cx="9" cy="7" r="4"/>
+                  <path d="M23 21v-2a4 4 0 0 0-3-3.87"/>
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+                </svg>
+                Staff
+              </button>
+              <button type="button" class="admin-tab" data-tab="hours" role="tab" aria-selected="false" aria-controls="admin-hours">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10"/>
+                  <polyline points="12 6 12 12 16 14"/>
+                </svg>
+                Hours & Time Off
+              </button>
+              <button type="button" class="admin-tab" data-tab="upi" role="tab" aria-selected="false" aria-controls="admin-upi">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="2" y1="6" x2="22" y2="6"/>
+                  <line x1="2" y1="12" x2="22" y2="12"/>
+                  <line x1="2" y1="18" x2="22" y2="18"/>
+                  <line x1="6" y1="2" x2="6" y2="22"/>
+                  <line x1="12" y1="2" x2="12" y2="22"/>
+                  <line x1="18" y1="2" x2="18" y2="22"/>
+                </svg>
+                UPI & Advance
+              </button>
+            </nav>
+          </aside>
+          <div class="admin-content">
+            <!-- Profile Tab -->
+            <div class="admin-panel active" id="admin-profile" role="tabpanel" aria-labelledby="profile-tab">
+              <h3 class="panel-title" style="margin-bottom: 20px;">Admin & Business Profile</h3>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label for="cfgAdminName">Admin Name</label>
+                  <input type="text" id="cfgAdminName" placeholder="Your name">
                 </div>
-                <div>
-                  <label>
-                    <input type="checkbox" id="cfgWaAutoConfirm" checked>
-                    Send WhatsApp Booking Confirmation Link
-                  </label>
+                <div class="form-field">
+                  <label for="cfgBusinessName">Business Name</label>
+                  <input type="text" id="cfgBusinessName" placeholder="Business name">
+                </div>
+                <div class="form-field">
+                  <label for="cfgContactPhone">Contact Phone</label>
+                  <input type="tel" id="cfgContactPhone" placeholder="+91 98765 43210">
+                </div>
+                <div class="form-field">
+                  <label for="cfgContactEmail">Contact Email</label>
+                  <input type="email" id="cfgContactEmail" placeholder="contact@business.com">
+                </div>
+                <div class="form-field full">
+                  <label for="cfgAddress">Address</label>
+                  <textarea id="cfgAddress" rows="2" placeholder="Full business address"></textarea>
+                </div>
+                <div class="form-field full">
+                  <label for="cfgBio">Business Bio / Tagline</label>
+                  <textarea id="cfgBio" rows="2" placeholder="Short description for customers"></textarea>
                 </div>
               </div>
-              <div class="setup-grid full">
-                <label>Auto-Confirm Message Template</label>
+            </div>
+
+            <!-- WhatsApp Tab -->
+            <div class="admin-panel" id="admin-whatsapp" role="tabpanel" aria-labelledby="whatsapp-tab">
+              <h3 class="panel-title" style="margin-bottom: 20px;">WhatsApp Settings</h3>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label for="cfgWaNumber">Business WhatsApp Number (with country code)</label>
+                  <input type="tel" id="cfgWaNumber" placeholder="919876543210">
+                </div>
+              </div>
+              <div class="checkbox-field">
+                <input type="checkbox" id="cfgWaAutoConfirm" checked>
+                <label for="cfgWaAutoConfirm">Send WhatsApp Booking Confirmation Link</label>
+              </div>
+              <div class="form-field full">
+                <label for="cfgWaTemplate">Auto-Confirm Message Template</label>
                 <textarea id="cfgWaTemplate" rows="3" placeholder="Your booking for {{service}} on {{date}} at {{time}} is confirmed. Booking ID: {{bookingId}}. Thank you for choosing {{businessName}}!"></textarea>
                 <p class="muted" style="font-size: 11px; margin-top: 4px;">Available variables: {{service}}, {{date}}, {{time}}, {{bookingId}}, {{businessName}}, {{customerName}}</p>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
-                <button class="primary" onclick="saveBusinessConfig('whatsapp')">Save WhatsApp Settings</button>
+                <button class="btn-primary" onclick="saveBusinessConfig('whatsapp')">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                    <polyline points="17 21 17 13 7 13 7 21"/>
+                    <polyline points="7 3 7 8 15 8"/>
+                  </svg>
+                  Save WhatsApp Settings
+                </button>
               </div>
             </div>
-          </div>
 
-          <!-- Services & Pricing Tab -->
-          <div id="tab-services" class="tab-panel">
-            <div class="card">
-              <h3 class="card-title">Services & Pricing</h3>
-              <p class="muted" style="margin-bottom: 12px;">Add, edit, or remove services. These will be used by the AI for booking and pricing.</p>
-              <div id="servicesList"></div>
-              <div class="service-row" style="background: transparent; border: none; padding: 0; margin-top: 12px;">
+            <!-- Services & Pricing Tab -->
+            <div class="admin-panel" id="admin-services" role="tabpanel" aria-labelledby="services-tab">
+              <h3 class="panel-title" style="margin-bottom: 20px;">Services & Pricing</h3>
+              <p class="muted" style="margin-bottom: 20px;">Add, edit, or remove services. These will be used by the AI for booking and pricing.</p>
+              <div class="list-container" id="servicesList"></div>
+              <div class="add-row">
                 <input type="text" id="newServiceName" placeholder="Service Name (e.g., Haircut)" style="flex: 2;">
-                <input type="number" id="newServicePrice" placeholder="Price (₹)" style="flex: 1; width: 100px;" min="0">
-                <input type="number" id="newServiceDuration" placeholder="Duration (mins)" style="flex: 1; width: 100px;" min="5">
-                <button type="button" class="primary" onclick="addService()" style="width: auto; height: 40px;">+ Add Service</button>
+                <input type="number" id="newServicePrice" placeholder="Price (₹)" class="price-input" min="0">
+                <input type="number" id="newServiceDuration" placeholder="Duration (mins)" class="duration-input" min="5">
+                <button type="button" class="btn-primary" onclick="addService()">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"/>
+                    <line x1="5" y1="12" x2="19" y2="12"/>
+                  </svg>
+                  Add Service
+                </button>
               </div>
-              <div id="servicesList"></div>
             </div>
-          </div>
 
-          <!-- Staff Tab -->
-          <div id="tab-staff" class="tab-panel">
-            <div class="card">
-              <h3 class="card-title">Staff / Employees</h3>
-              <p class="muted" style="margin-bottom: 12px;">Add staff members who can handle bookings.</p>
-              <div class="staff-row" style="background: transparent; border: none; padding: 0; margin-top: 12px;">
+            <!-- Staff Tab -->
+            <div class="admin-panel" id="admin-staff" role="tabpanel" aria-labelledby="staff-tab">
+              <h3 class="panel-title" style="margin-bottom: 20px;">Staff / Employees</h3>
+              <p class="muted" style="margin-bottom: 20px;">Add staff members who can handle bookings.</p>
+              <div class="list-container" id="staffList"></div>
+              <div class="add-row">
                 <input type="text" id="newStaffName" placeholder="Staff Name" style="flex: 2;">
                 <input type="text" id="newStaffRole" placeholder="Role / Specialty (e.g., Senior Stylist)" style="flex: 2;">
-                <select id="newStaffStatus" style="width: 120px;">
+                <select id="newStaffStatus" style="width: 140px;">
                   <option value="active">Active</option>
                   <option value="inactive">Inactive</option>
                 </select>
-                <button type="button" class="primary" onclick="addStaff()" style="width: auto; height: 40px;">+ Add Staff</button>
-              </div>
-              <div id="staffList"></div>
-            </div>
-          </div>
-
-          <!-- Hours & Time Off Tab -->
-          <div id="tab-hours" class="tab-panel">
-            <div class="card">
-              <h3 class="card-title">Working Hours & Time Off</h3>
-              
-              <div style="margin-bottom: 20px;">
-                <h4 style="margin-bottom: 12px; color: #cbd5e1;">Weekly Working Hours</h4>
-                <div id="workingHoursGrid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px;"></div>
-              </div>
-
-              <div style="margin-top: 20px; padding-top: 16px; border-top: 1px solid #334155;">
-                <h4 style="margin-bottom: 12px; color: #cbd5e1;">Time Off / Blocked Dates</h4>
-                <p class="muted" style="margin-bottom: 12px;">Add holidays, staff leave, or maintenance days when no bookings are accepted.</p>
-                <div class="timeoff-row" style="background: transparent; border: none; padding: 0; margin-top: 8px;">
-                  <input type="date" id="newTimeOffStart" style="flex: 1;">
-                  <input type="date" id="newTimeOffEnd" style="flex: 1;">
-                  <input type="text" id="newTimeOffReason" placeholder="Reason (e.g., Holiday, Staff Leave)" style="flex: 2;">
-                  <button type="button" class="primary" onclick="addTimeOff()" style="width: auto; height: 40px;">+ Add Time Off</button>
-                </div>
-                <div id="timeOffList"></div>
+                <button type="button" class="btn-primary" onclick="addStaff()">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"/>
+                    <line x1="5" y1="12" x2="19" y2="12"/>
+                  </svg>
+                  Add Staff
+                </button>
               </div>
             </div>
-          </div>
 
-          <!-- UPI & Advance Tab -->
-          <div id="tab-upi" class="tab-panel">
-            <div class="card">
-              <h3 class="card-title">UPI Payment & Advance Booking Lock</h3>
-              
-              <div class="setup-grid">
-                <div>
-                  <label>
-                    <input type="checkbox" id="cfgUpiEnabled" onchange="toggleUpiFields()">
-                    Require Advance Payment to Lock Booking
-                  </label>
-                </div>
+            <!-- Hours & Time Off Tab -->
+            <div class="admin-panel" id="admin-hours" role="tabpanel" aria-labelledby="hours-tab">
+              <h3 class="panel-title" style="margin-bottom: 20px;">Working Hours & Time Off</h3>
+              <div style="margin-bottom: 32px;">
+                <h4 style="font-size: 14px; font-weight: 600; color: var(--text-secondary); margin-bottom: 16px;">Weekly Working Hours</h4>
+                <div class="hours-grid" id="workingHoursGrid"></div>
               </div>
+              <div style="padding-top: 20px; border-top: 1px solid var(--border);">
+                <h4 style="font-size: 14px; font-weight: 600; color: var(--text-secondary); margin-bottom: 16px;">Time Off / Blocked Dates</h4>
+                <p class="muted" style="margin-bottom: 16px;">Add holidays, staff leave, or maintenance days when no bookings are accepted.</p>
+                <div class="add-row" style="flex-wrap: wrap;">
+                  <input type="date" id="newTimeOffStart" style="flex: 1; min-width: 160px;">
+                  <input type="date" id="newTimeOffEnd" style="flex: 1; min-width: 160px;">
+                  <input type="text" id="newTimeOffReason" placeholder="Reason (e.g., Holiday, Staff Leave)" style="flex: 2; min-width: 200px;">
+                  <button type="button" class="btn-primary" onclick="addTimeOff()">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="12" y1="5" x2="12" y2="19"/>
+                      <line x1="5" y1="12" x2="19" y2="12"/>
+                    </svg>
+                    Add Time Off
+                  </button>
+                </div>
+                <div class="list-container" id="timeOffList" style="margin-top: 16px;"></div>
+              </div>
+            </div>
 
-              <div id="upiFields" class="upi-section" style="display: none;">
-                <div class="setup-grid">
-                  <div>
-                    <label>Business UPI ID</label>
-                    <input id="cfgUpiId" placeholder="yourbusiness@upi">
+            <!-- UPI & Advance Tab -->
+            <div class="admin-panel" id="admin-upi" role="tabpanel" aria-labelledby="upi-tab">
+              <h3 class="panel-title" style="margin-bottom: 20px;">UPI Payment & Advance Booking Lock</h3>
+              <div class="checkbox-field">
+                <input type="checkbox" id="cfgUpiEnabled" onchange="toggleUpiFields()">
+                <label for="cfgUpiEnabled">Require Advance Payment to Lock Booking</label>
+              </div>
+              <div id="upiFields" class="upi-card" style="display: none;">
+                <div class="form-grid">
+                  <div class="form-field">
+                    <label for="cfgUpiId">Business UPI ID</label>
+                    <input type="text" id="cfgUpiId" placeholder="yourbusiness@upi">
                   </div>
-                  <div>
-                    <label>Payee Name</label>
-                    <input id="cfgUpiPayee" placeholder="Business Name">
+                  <div class="form-field">
+                    <label for="cfgUpiPayee">Payee Name</label>
+                    <input type="text" id="cfgUpiPayee" placeholder="Business Name">
                   </div>
-                  <div>
-                    <label>Advance Amount</label>
+                  <div class="form-field">
+                    <label for="cfgUpiAmount">Advance Amount</label>
                     <input type="number" id="cfgUpiAmount" placeholder="500" min="0" step="10">
                   </div>
-                  <div>
-                    <label>Advance Type</label>
+                  <div class="form-field">
+                    <label for="cfgUpiType">Advance Type</label>
                     <select id="cfgUpiType">
                       <option value="fixed">Fixed Amount (₹)</option>
                       <option value="percentage">Percentage of Service Price (%)</option>
                     </select>
                   </div>
-                  <div class="setup-grid full">
-                    <label>Payee Name (for UPI)</label>
-                    <input id="cfgUpiPayeeName" placeholder="Business Name for UPI">
+                  <div class="form-field full">
+                    <label for="cfgUpiPayeeName">Payee Name (for UPI)</label>
+                    <input type="text" id="cfgUpiPayeeName" placeholder="Business Name for UPI">
                   </div>
                 </div>
-
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
-                  <button class="primary" onclick="saveBusinessConfig('upi')">Save UPI Settings</button>
+                  <button class="btn-primary" onclick="saveBusinessConfig('upi')">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                      <polyline points="17 21 17 13 7 13 7 21"/>
+                      <polyline points="7 3 7 8 15 8"/>
+                    </svg>
+                    Save UPI Settings
+                  </button>
                 </div>
-
-                <div class="upi-section" style="margin-top: 20px; padding-top: 16px; border-top: 1px solid #334155;">
-                  <h4 style="margin-bottom: 12px;">Test UPI Payment Link</h4>
-                  <div class="setup-grid">
-                    <div>
-                      <label>Test Amount (₹)</label>
+                <div style="margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border);">
+                  <h4 style="font-size: 14px; font-weight: 600; color: var(--text-secondary); margin-bottom: 16px;">Test UPI Payment Link</h4>
+                  <div class="form-grid">
+                    <div class="form-field">
+                      <label for="testUpiAmount">Test Amount (₹)</label>
                       <input type="number" id="testUpiAmount" value="500" min="1">
                     </div>
-                    <div>
-                      <label>Test Note</label>
-                      <input id="testUpiNote" placeholder="Advance for booking #123">
+                    <div class="form-field">
+                      <label for="testUpiNote">Test Note</label>
+                      <input type="text" id="testUpiNote" placeholder="Advance for booking #123">
                     </div>
                   </div>
-                  <button type="button" class="ghost" onclick="generateTestUpiLink()" style="margin-top: 8px;">Generate Test UPI Link</button>
-                  <div id="testUpiResult" class="upi-section" style="margin-top: 12px; display: none;">
-                    <strong>UPI Link:</strong>
-                    <div style="margin-top: 8px; word-break: break-all;">
-                      <code id="upiLinkDisplay" style="background: #0f172a; padding: 8px; border-radius: 6px; display: block; font-size: 12px;"></code>
-                    </div>
-                    <button type="button" class="ghost" onclick="copyUpiLink()" style="margin-top: 8px; width: auto;">Copy Link</button>
-                    <a id="upiLinkAnchor" class="upi-link" href="#" target="_blank" style="display: none;">Open in UPI App</a>
+                  <button type="button" class="btn-ghost" onclick="generateTestUpiLink()" style="margin-top: 8px;">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="18" y1="6" x2="6" y2="18"/>
+                      <line x1="6" y1="6" x2="18" y2="18"/>
+                    </svg>
+                    Generate Test UPI Link
+                  </button>
+                  <div id="testUpiResult" class="upi-card" style="margin-top: 12px; display: none;">
+                    <strong style="font-size: 13px; color: var(--text-secondary);">UPI Link:</strong>
+                    <div class="upi-link-display" id="upiLinkDisplay"></div>
+                    <button type="button" class="btn-ghost" onclick="copyUpiLink()" style="margin-top: 8px; width: auto;">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="margin-right: 6px;">
+                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                      </svg>
+                      Copy Link
+                    </button>
+                    <a id="upiLinkAnchor" class="btn-primary" href="#" target="_blank" style="display: none; width: auto; text-decoration: none;">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                        <polyline points="15 3 21 3 21 9"/>
+                        <line x1="10" y1="14" x2="21" y2="3"/>
+                      </svg>
+                      Open in UPI App
+                    </a>
                   </div>
                 </div>
               </div>
             </div>
           </div>
-
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;">
-            <button class="primary" onclick="saveAllBusinessConfig()">💾 Save All Configuration</button>
-            <button class="ghost" onclick="loadBusinessConfig()">🔄 Reload</button>
-            <span id="configStatus" style="font-size:12px;color:#34d399;font-weight:600;align-self:center;margin-top:4px;"></span>
-          </div>
         </div>
-      </div>
-    </div>
+      </section>
 
-    <!-- 5. + ADD BUSINESS (stacked vertically) -->
-    <button type="button" class="accordion-btn" aria-expanded="false" aria-controls="acc-addbiz" data-target="acc-addbiz">
-      <span>➕ Add Business</span>
-      <span class="accordion-icon">▼</span>
-    </button>
-    <div id="acc-addbiz" class="accordion-content">
-      <div class="card">
-        <h3 class="card-title">Create New Business AI Agent</h3>
-        <p class="muted">Enter your business details below to instantly train your AI booking assistant:</p>
-
-        <label>Business Name <span class="muted">(e.g., Royal Men's Salon / FitZone Gym)</span></label>
-        <input id="bName" placeholder="Enter business name...">
-
-        <label>Category / Type <span class="muted">(e.g., Salon, Gym, Coaching, Real Estate)</span></label>
-        <input id="bType" placeholder="Enter business category...">
-
-        <label>Services, Pricing, Timings & Address</label>
-        <textarea id="bDetails" rows="4" placeholder="e.g., Haircut ₹150, Beard ₹100, Facial ₹500. Timings: 9 AM - 9 PM. Location: Sector 4, Udaipur."></textarea>
-
-        <label>AI Behavior / Custom Rules <span class="muted">(Optional)</span></label>
-        <textarea id="bInst" rows="2" placeholder="e.g., Use a polite tone, confirm the service and time slot before saving the booking."></textarea>
-
-        <button class="primary" onclick="addBusiness()" style="margin-top: 16px;">Save & Launch AI Agent</button>
-        <p id="adminMsg" style="font-size: 13px; color: #10b981; margin-top: 10px;"></p>
-      </div>
-    </div>
-
+      <!-- Add Business Section -->
+      <section class="section" id="section-addbiz" aria-labelledby="addbiz-title">
+        <button type="button" class="back-btn" onclick="switchSection('overview')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="19" y1="12" x2="5" y2="12"/>
+            <polyline points="12 19 5 12 12 5"/>
+          </svg>
+          Back to Overview
+        </button>
+        <div class="add-biz-form">
+          <h3 class="panel-title" style="margin-bottom: 8px;">Create New Business AI Agent</h3>
+          <p class="muted" style="margin-bottom: 24px;">Enter your business details below to instantly train your AI booking assistant:</p>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="bName">Business Name <span class="muted">(e.g., Royal Men's Salon / FitZone Gym)</span></label>
+              <input type="text" id="bName" placeholder="Enter business name...">
+            </div>
+            <div class="form-field">
+              <label for="bType">Category / Type <span class="muted">(e.g., Salon, Gym, Coaching, Real Estate)</span></label>
+              <input type="text" id="bType" placeholder="Enter business category...">
+            </div>
+            <div class="form-field full">
+              <label for="bDetails">Services, Pricing, Timings & Address</label>
+              <textarea id="bDetails" rows="4" placeholder="e.g., Haircut ₹150, Beard ₹100, Facial ₹500. Timings: 9 AM - 9 PM. Location: Sector 4, Udaipur."></textarea>
+            </div>
+            <div class="form-field full">
+              <label for="bInst">AI Behavior / Custom Rules <span class="muted">(Optional)</span></label>
+              <textarea id="bInst" rows="2" placeholder="e.g., Use a polite tone, confirm the service and time slot before saving the booking."></textarea>
+            </div>
+          </div>
+          <button class="btn-primary" onclick="addBusiness()" style="margin-top: 8px; width: 100%; justify-content: center;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+              <polyline points="17 21 17 13 7 13 7 21"/>
+              <polyline points="7 3 7 8 15 8"/>
+            </svg>
+            Save & Launch AI Agent
+          </button>
+          <p id="adminMsg" style="font-size: 13px; color: #10B981; margin-top: 16px; text-align: center; min-height: 20px;"></p>
+        </div>
+      </section>
+    </main>
   </div>
 
   <script>
-let chatHistory = [];
+    // ==================== STATE ====================
+    let chatHistory = [];
     let allBusinesses = {};
     let currentBookingFilter = 'all';
     let currentConfigBizId = null;
+    let currentSection = 'overview';
+    let drawerOpen = false;
 
-document.body.addEventListener('click', function(e) {
-      const btn = e.target.closest('.accordion-btn[data-target]');
-      if (btn) {
-        const targetId = btn.getAttribute('data-target');
-        const panel = document.getElementById(targetId);
-        if (!panel) return;
-        const isOpen = panel.classList.toggle('open');
-        btn.setAttribute('aria-expanded', String(isOpen));
-        panel.style.display = isOpen ? 'block' : 'none';
-      }
-    });
+    // ==================== DOM ELEMENTS ====================
+    const appLayout = document.getElementById('appLayout');
+    const menuBtn = document.getElementById('menuBtn');
+    const drawerBackdrop = document.getElementById('drawerBackdrop');
+    const leftDrawer = document.getElementById('leftDrawer');
+    const logoBtn = document.getElementById('logoBtn');
+    const drawerItems = document.querySelectorAll('.drawer-item');
+    const sections = document.querySelectorAll('.section');
+    const userEmailEl = document.getElementById('userEmail');
 
-document.addEventListener('click', function(e) {
-      const tabBtn = e.target.closest('.tab-btn[data-tab]');
-      if (tabBtn) {
-        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-        tabBtn.classList.add('active');
-        document.getElementById('tab-' + tabBtn.dataset.tab).classList.add('active');
-      }
-    });
-
-const originalRender = renderRecords;
-    renderRecords = function(records) {
-      window.__lastRecords = records;
-      originalRender(records);
-    };
-
-function toggleAccordion(panelId, btn) {
-      const panel = document.getElementById(panelId);
-      if (!panel) return;
-      const isOpen = panel.classList.toggle('open');
-      btn.setAttribute('aria-expanded', String(isOpen));
-      panel.style.display = isOpen ? 'block' : 'none';
-    }
-
-async function logout() {
-      try {
-        await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
-        window.location.reload();
-      } catch (e) {
-        window.location.reload();
-      }
-    }
-
-async function loadStats() {
+    // ==================== INITIALIZATION ====================
+    async function init() {
       try {
         const res = await fetch('/api/data');
         const data = await res.json();
-        document.getElementById('statBiz').textContent = Object.keys(data.businesses || {}).length || '0';
-        document.getElementById('statBookings').textContent = (data.records || []).length || '0';
-      } catch (e) { console.error('stats load failed', e); }
+        populateDropdown(data.businesses);
+        renderRecords(data.records);
+        resetChat();
+        loadStats();
+        loadAdminSetup();
+        loadBusinessConfig();
+        updateRevenueStats(data.records);
+        updateKPIs(data.records, data.businesses);
+      } catch (e) {
+        console.error('Init failed:', e);
+      }
     }
 
-function populateDropdown(businesses, selectId) {
+    // ==================== DRAWER & NAVIGATION ====================
+    function toggleDrawer(force) {
+      drawerOpen = force !== undefined ? force : !drawerOpen;
+      appLayout.classList.toggle('drawer-open', drawerOpen);
+      menuBtn.setAttribute('aria-expanded', String(drawerOpen));
+      drawerBackdrop.setAttribute('aria-hidden', String(!drawerOpen));
+    }
+
+    function closeDrawer() { toggleDrawer(false); }
+
+    menuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleDrawer();
+    });
+
+    drawerBackdrop.addEventListener('click', closeDrawer);
+
+    logoBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      switchSection('overview');
+    });
+
+    // Drawer item clicks
+    drawerItems.forEach(item => {
+      item.addEventListener('click', () => {
+        const section = item.dataset.section;
+        if (section) {
+          // Update active state
+          drawerItems.forEach(i => i.classList.remove('active'));
+          item.classList.add('active');
+          switchSection(section);
+          closeDrawer();
+        }
+      });
+    });
+
+    // Keyboard navigation for drawer
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && drawerOpen) closeDrawer();
+    });
+
+    function switchSection(sectionId) {
+      if (sectionId === currentSection) return;
+
+      // Update drawer active state
+      drawerItems.forEach(item => {
+        item.classList.toggle('active', item.dataset.section === sectionId);
+      });
+
+      // Animate section transition
+      const currentEl = document.getElementById('section-' + currentSection);
+      const nextEl = document.getElementById('section-' + sectionId);
+
+      if (currentEl) {
+        currentEl.style.animation = 'sectionExit 150ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+        setTimeout(() => {
+          currentEl.classList.remove('active');
+          currentEl.style.animation = '';
+        }, 150);
+      }
+
+      if (nextEl) {
+        nextEl.classList.add('active');
+        nextEl.style.animation = 'sectionEnter 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+      }
+
+      currentSection = sectionId;
+
+      // Load section-specific data
+      if (sectionId === 'chat') resetChat();
+      if (sectionId === 'bookings') renderRecords(window.__lastRecords || []);
+      if (sectionId === 'admin') loadBusinessConfig();
+    }
+
+    // Add sectionExit animation dynamically
+    const style = document.createElement('style');
+    style.textContent = '@keyframes sectionExit { from { opacity: 1; transform: translateY(0); } to { opacity: 0; transform: translateY(-8px); } }';
+    document.head.appendChild(style);
+
+    // ==================== BUSINESS DROPDOWN ====================
+    function populateDropdown(businesses, selectId) {
       allBusinesses = businesses;
-      const sel = document.getElementById(selectId || 'bizSelect');
-      const currentVal = sel.value;
-      sel.innerHTML = Object.entries(businesses).map(([id, b]) =>
+      const select = document.getElementById(selectId || 'bizSelect');
+      const currentVal = select?.value;
+      const options = Object.entries(businesses).map(([id, b]) =>
         '<option value="' + id + '">' + b.name + ' (' + b.type + ')</option>'
       ).join('');
-      if (currentVal && businesses[currentVal]) sel.value = currentVal;
-
-      // Also populate config business selector
+      if (select) {
+        select.innerHTML = options;
+        if (currentVal && businesses[currentVal]) select.value = currentVal;
+      }
+      // Config business selector
       const configSel = document.getElementById('configBizSelect');
       if (configSel) {
-        configSel.innerHTML = Object.entries(businesses).map(([id, b]) =>
-          '<option value="' + id + '">' + b.name + ' (' + b.type + ')</option>'
-        ).join('');
+        configSel.innerHTML = options;
         if (currentConfigBizId && businesses[currentConfigBizId]) configSel.value = currentConfigBizId;
         else if (businesses[configSel.value]) configSel.value = configSel.value;
       }
-      
-      // Also populate setup default biz
-      const setupSel = document.getElementById('setupDefaultBiz');
-      if (setupSel) {
-        setupSel.innerHTML = Object.entries(businesses).map(([id, b]) =>
-          '<option value="' + id + '">' + b.name + ' (' + b.type + ')</option>'
-        ).join('');
-        if (currentVal && businesses[currentVal]) setupSel.value = currentVal;
+    }
+
+    // ==================== CHAT ====================
+    function resetChat() {
+      chatHistory = [];
+      const bizId = document.getElementById('bizSelect')?.value;
+      const bName = bizId && allBusinesses[bizId] ? allBusinesses[bizId].name : 'AI Assistant';
+      const chatBox = document.getElementById('chatBox');
+      if (chatBox) {
+        chatBox.innerHTML = '<div class="message bot"><div class="message-avatar"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9h6v6H9z"/></svg></div><div class="message-content">Welcome! <strong>' + bName + '</strong> How can I help you today?</div></div>';
       }
     }
 
-function resetChat() {
-      chatHistory = [];
-      const bizId = document.getElementById('bizSelect').value;
-      const bName = allBusinesses[bizId] ? allBusinesses[bizId].name : 'AI Assistant';
-      document.getElementById('chatBox').innerHTML = '<div class="msg bot">Welcome! <b>' + bName + '</b> How can I help you today?</div>';
-    }
-
-async function init() {
-      const res = await fetch('/api/data');
-      const data = await res.json();
-      populateDropdown(data.businesses);
-      renderRecords(data.records);
-      resetChat();
-      loadStats();
-      loadAdminSetup();
-      loadBusinessConfig();
-    }
-
-async function copyClientLink() {
-      const id = document.getElementById('bizSelect').value;
-      const url = window.location.origin + '/?b=' + encodeURIComponent(id);
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(url).then(() => alert('Client Link Copied! ' + url)).catch(() => prompt('Copy link:', url));
-      } else { prompt('Copy link:', url); }
-    }
-
-async function sendMsg() {
+    async function sendMsg() {
       const input = document.getElementById('msgInput');
-      const btn = document.getElementById('sendBtn');
-      const text = input.value.trim();
+      const btn = document.querySelector('.btn-send');
+      const text = input?.value.trim();
       if (!text) return;
-      const bizId = document.getElementById('bizSelect').value;
+      const bizId = document.getElementById('bizSelect')?.value;
 
       const chatBox = document.getElementById('chatBox');
-      chatBox.innerHTML += '<div class="msg user">' + text + '</div>';
+      if (!chatBox) return;
+
+      // Add user message
+      chatBox.innerHTML += '<div class="message user"><div class="message-avatar"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div><div class="message-content">' + escapeHtml(text) + '</div></div>';
       input.value = '';
       btn.disabled = true;
-      btn.innerText = '...';
+      btn.style.opacity = '0.6';
       chatBox.scrollTop = chatBox.scrollHeight;
 
       try {
@@ -1289,11 +1683,11 @@ async function sendMsg() {
         const data = await res.json();
 
         if (data.reply) {
-          chatBox.innerHTML += '<div class="msg bot">' + data.reply.replace(/\\n/g, '<br>') + '</div>';
+          chatBox.innerHTML += '<div class="message bot"><div class="message-avatar"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9h6v6H9z"/></svg></div><div class="message-content">' + escapeHtml(data.reply).replace(/\\n/g, '<br>') + '</div></div>';
           chatHistory.push({ role: 'user', parts: [{ text }] });
           chatHistory.push({ role: 'model', parts: [{ text: data.reply }] });
         } else if (data.error) {
-          chatBox.innerHTML += '<div class="msg err">Error: ' + data.error + '</div>';
+          chatBox.innerHTML += '<div class="message bot"><div class="message-avatar"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9h6v6H9z"/></svg></div><div class="message-content" style="background: #FEF2F2; color: #DC2626;">Error: ' + escapeHtml(data.error) + '</div></div>';
         }
         if (data.booking) {
           renderRecords([data.booking, ...(window.__lastRecords || [])]);
@@ -1301,76 +1695,103 @@ async function sendMsg() {
           renderRecords(data.records);
         }
       } catch (e) {
-        chatBox.innerHTML += '<div class="msg err">Error: ' + e.message + '</div>';
+        chatBox.innerHTML += '<div class="message bot"><div class="message-avatar"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9h6v6H9z"/></svg></div><div class="message-content" style="background: #FEF2F2; color: #DC2626;">Error: ' + escapeHtml(e.message) + '</div></div>';
       }
       btn.disabled = false;
-      btn.innerText = 'Send';
+      btn.style.opacity = '';
       chatBox.scrollTop = chatBox.scrollHeight;
     }
 
-function renderRecords(records) {
+    function escapeHtml(text) {
+      return text.replace(/&/g, '&').replace(/</g, '<').replace(/>/g, '>').replace(/"/g, '"').replace(/'/g, '&#039;');
+    }
+
+    function copyClientLink() {
+      const id = document.getElementById('bizSelect')?.value;
+      if (!id) return;
+      const url = window.location.origin + '/?b=' + encodeURIComponent(id);
+      navigator.clipboard?.writeText(url).then(() => {
+        showToast('Client link copied!');
+      }).catch(() => prompt('Copy link:', url));
+    }
+
+    // ==================== BOOKINGS ====================
+    function renderRecords(records) {
       const box = document.getElementById('recordsBox');
+      const recentBox = document.getElementById('recentBookingsList');
       if (!records || records.length === 0) {
-        box.innerHTML = '<p class="muted" style="padding:12px;">No bookings found.</p>';
+        if (box) box.innerHTML = '<div class="empty-state" style="padding: 32px;"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="margin-bottom: 12px; opacity: 0.4;"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg><p style="font-size: 14px; font-weight: 500; color: var(--text-secondary);">No bookings found</p></div>';
+        if (recentBox) recentBox.innerHTML = '<div class="empty-state" id="emptyRecent"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="margin-bottom: 12px; opacity: 0.4;"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg><p style="font-size: 14px; font-weight: 500; color: var(--text-secondary); margin-bottom: 4px;">No bookings yet</p><p style="font-size: 12px;">New bookings will appear here</p></div>';
         return;
       }
       let html = '';
       for (const r of records) {
         const status = (r.status || 'pending').toLowerCase();
         if (currentBookingFilter !== 'all' && status !== currentBookingFilter) continue;
-
         const id = r.id || '—';
         const biz = r.businessName || r.businessId || '—';
         const name = r.customerName || '—';
         const phone = r.phone || '—';
         const type = r.requestType || 'Booking';
         const details = r.details || '—';
-        const ts = r.timestamp || '';
+        const ts = r.timestamp ? new Date(r.timestamp).toLocaleString() : '';
 
-        let actionButtons = '';
-        if (status === 'pending_advance') {
-          actionButtons += '<button type="button" class="bk-act-btn upi" onclick="showUpiPayment(\\'' + id + '\\')">💳 UPI Payment</button>';
-          actionButtons += '<button type="button" class="bk-act-btn verify" onclick="verifyAdvancePayment(\\'' + id + '\\')">✅ Verify Payment</button>';
-        } else {
-          actionButtons += '<button type="button" class="bk-act-btn confirm" onclick="updateBookingStatus(\\'' + id + '\\',\\'confirmed\\')">Confirm</button>';
-          actionButtons += '<button type="button" class="bk-act-btn complete" onclick="updateBookingStatus(\\'' + id + '\\',\\'completed\\')">Complete</button>';
-          actionButtons += '<button type="button" class="bk-act-btn cancel" onclick="updateBookingStatus(\\'' + id + '\\',\\'cancelled\\')">Cancel</button>';
-        }
-        actionButtons += '<button type="button" class="bk-act-btn whatsapp" onclick="openWhatsApp(\\'' + phone + '\\',\\'' + id + '\\',\\'' + biz + '\\',\\'' + type + '\\',\\'' + details + '\\')">💬 WhatsApp</button>';
-        actionButtons += '<button type="button" class="bk-act-btn receipt" onclick="openReceipt(\\'' + id + '\\',\\'' + biz + '\\',\\'' + name + '\\',\\'' + phone + '\\',\\'' + type + '\\',\\'' + details + '\\')">🧾 Receipt</button>';
-
-        html += '<div class="record" style="display:flex;flex-direction:column;gap:6px;">' +
-          '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">' +
-            '<strong>[' + id + '] ' + biz + '</strong>' +
-            '<span class="badge ' + status + '">' + status + '</span>' +
+        html += '<div class="booking-row" data-id="' + id + '">' +
+          '<div class="booking-info">' +
+            '<span class="booking-name">' + escapeHtml(name) + '</span>' +
+            '<span class="booking-detail">' + escapeHtml(biz) + ' · ' + escapeHtml(details) + '</span>' +
           '</div>' +
-          '<div style="font-size:13px;">Customer: ' + name + ' (' + phone + ')</div>' +
-          '<div style="font-size:13px;">' + type + ': ' + details + '</div>' +
-          '<div class="muted" style="font-size:11px;">' + ts + '</div>' +
-          '<div class="bk-actions">' + actionButtons + '</div>' +
+          '<span class="booking-time">' + escapeHtml(ts) + '</span>' +
+          '<span class="badge ' + status + '">' + status + '</span>' +
+          '<div class="booking-actions">' +
+            '<button type="button" class="btn-icon" onclick="openWhatsApp(\\'' + escapeHtml(phone) + '\\',\\'' + escapeHtml(id) + '\\',\\'' + escapeHtml(biz) + '\\',\\'' + escapeHtml(type) + '\\',\\'' + escapeHtml(details) + '\\')" aria-label="WhatsApp" title="WhatsApp">' +
+              '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>' +
+            '</button>' +
+            '<button type="button" class="btn-icon" onclick="openReceipt(\\'' + escapeHtml(id) + '\\',\\'' + escapeHtml(biz) + '\\',\\'' + escapeHtml(name) + '\\',\\'' + escapeHtml(phone) + '\\',\\'' + escapeHtml(type) + '\\',\\'' + escapeHtml(details) + '\\')" aria-label="Receipt" title="Receipt">' +
+              '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>' +
+            '</button>' +
+          '</div>' +
         '</div>';
       }
-      box.innerHTML = html || '<p class="muted" style="padding:12px;">No bookings match the current filter.</p>';
+      if (box) box.innerHTML = html || '<div class="empty-state" style="padding: 32px;">No bookings match the current filter.</div>';
+      // Recent (last 5)
+      if (recentBox) {
+        const recent = records.slice(0, 5);
+        let recentHtml = '';
+        for (const r of recent) {
+          const status = (r.status || 'pending').toLowerCase();
+          const id = r.id || '—';
+          const name = r.customerName || '—';
+          const biz = r.businessName || '—';
+          const ts = r.timestamp ? new Date(r.timestamp).toLocaleDateString() : '';
+          recentHtml += '<div class="booking-row" style="grid-template-columns: 1fr auto auto; padding: 12px 16px;">' +
+            '<div class="booking-info"><span class="booking-name">' + escapeHtml(name) + '</span><span class="booking-detail">' + escapeHtml(biz) + '</span></div>' +
+            '<span class="booking-time">' + escapeHtml(ts) + '</span>' +
+            '<span class="badge ' + status + '">' + status + '</span>' +
+          '</div>';
+        }
+        recentBox.innerHTML = recentHtml || '<div class="empty-state" id="emptyRecent"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="margin-bottom: 12px; opacity: 0.4;"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg><p style="font-size: 14px; font-weight: 500; color: var(--text-secondary);">No recent bookings</p></div>';
+      }
+      window.__lastRecords = records;
     }
 
-function filterBookings() {
-      const q = document.getElementById('bkSearch').value.toLowerCase();
-      const rows = document.querySelectorAll('#recordsBox .record');
+    function filterBookings() {
+      const q = document.getElementById('bkSearch')?.value.toLowerCase() || '';
+      const rows = document.querySelectorAll('#recordsBox .booking-row');
       rows.forEach(row => {
-        const text = row.innerText.toLowerCase();
-        row.style.display = text.includes(q) ? '' : 'none';
+        row.style.display = row.innerText.toLowerCase().includes(q) ? '' : 'none';
       });
     }
 
-function setBookingFilter(status) {
+    function setBookingFilter(status) {
       currentBookingFilter = status;
-      document.querySelectorAll('.bk-filter').forEach(btn => {
+      document.querySelectorAll('.filter-btn').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.status === status);
       });
       renderRecords(window.__lastRecords || []);
     }
 
-async function updateBookingStatus(id, status) {
+    async function updateBookingStatus(id, status) {
       if (status === 'cancelled' && !confirm('Cancel this booking?')) return;
       try {
         await fetch('/api/booking/' + id, {
@@ -1381,153 +1802,148 @@ async function updateBookingStatus(id, status) {
         const res = await fetch('/api/data');
         const data = await res.json();
         renderRecords(data.records);
+        updateRevenueStats(data.records);
+        updateKPIs(data.records, data.businesses);
       } catch (e) { alert('Failed: ' + e.message); }
     }
 
-function openWhatsApp(phone, id, biz, type, details) {
+    function openWhatsApp(phone, id, biz, type, details) {
       const clean = phone.replace(/\\D/g, '');
       const msg = encodeURIComponent('Booking ' + id + ' at ' + biz + ': ' + type + ' - ' + details);
       window.open('https://wa.me/' + clean + '?text=' + msg, '_blank');
     }
 
-function openReceipt(id, biz, name, phone, type, details) {
+    function openReceipt(id, biz, name, phone, type, details) {
       const win = window.open('', '_blank');
-      win.document.write('<html><head><title>Receipt ' + id + '</title><style>body{font-family:sans-serif;padding:20px;background:#0b1120;color:#f8fafc}.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:20px;max-width:400px;margin:0 auto}</style></head><body><div class="card"><h2>Booking Receipt</h2><p><b>ID:</b> ' + id + '</p><p><b>Business:</b> ' + biz + '</p><p><b>Customer:</b> ' + name + ' (' + phone + ')</p><p><b>Type:</b> ' + type + '</p><p><b>Details:</b> ' + details + '</p><p class="muted">Smart Booking SaaS</p></div></body></html>');
+      win.document.write('<html><head><title>Receipt ' + id + '</title><style>body{font-family:system-ui;padding:20px;background:#F3F6FA;color:#1A2A4A}.card{background:#fff;border:1px solid #E0E4EE;border-radius:12px;padding:24px;max-width:400px;margin:0 auto;box-shadow:0 4px 12px rgba(11,30,71,0.08)}</style></head><body><div class="card"><h2 style="margin-bottom:16px;color:#0B1E47;">Booking Receipt</h2><p><strong>ID:</strong> ' + id + '</p><p><strong>Business:</strong> ' + biz + '</p><p><strong>Customer:</strong> ' + name + ' (' + phone + ')</p><p><strong>Type:</strong> ' + type + '</p><p><strong>Details:</strong> ' + details + '</p><p style="margin-top:24px;color:#94A3B8;font-size:12px;">Smart Booking SaaS</p></div></body></html>');
     }
 
-async function addBusiness() {
-      const name = document.getElementById('bName').value.trim();
-      const type = document.getElementById('bType').value.trim();
-      const details = document.getElementById('bDetails').value.trim();
-      const instructions = document.getElementById('bInst').value.trim();
-      if (!name || !type || !details) return alert('Please fill Name, Type and Details!');
-
-      const res = await fetch('/api/businesses', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, type, details, instructions })
-      });
-      const data = await res.json();
-      if (data.success) {
-        populateDropdown(data.businesses);
-        document.getElementById('bizSelect').value = data.id;
-        document.getElementById('bName').value = '';
-        document.getElementById('bType').value = '';
-        document.getElementById('bDetails').value = '';
-        document.getElementById('bInst').value = '';
-        resetChat();
-        document.getElementById('adminMsg').textContent = '✅ Business created and selected!';
+    // ==================== STATS & KPIs ====================
+    function updateRevenueStats(records) {
+      let confirmed = 0, pending = 0, revenue = 0;
+      for (const r of records) {
+        const status = (r.status || 'pending').toLowerCase();
+        if (status === 'confirmed') confirmed++;
+        else if (status === 'pending' || status === 'pending_advance') pending++;
+        // Extract amount from details if possible
+        const match = r.details?.match(/₹([\\d,]+)/);
+        if (match) revenue += parseInt(match[1].replace(/,/g, ''), 10);
       }
+      document.getElementById('statConfirmed').textContent = confirmed;
+      document.getElementById('statPending').textContent = pending;
+      document.getElementById('revenueTotal').textContent = '₹' + revenue.toLocaleString();
+      document.getElementById('revenueChange').textContent = revenue > 0 ? '+' + revenue.toLocaleString() : '—';
+      document.getElementById('statBusinesses').textContent = Object.keys(allBusinesses).length;
     }
 
-function loadAdminSetup() {
+    function updateKPIs(records, businesses) {
+      let bookings = records.length;
+      let customers = new Set(records.map(r => r.phone).filter(Boolean)).size;
+      let whatsapp = 0; // placeholder
+      document.getElementById('kpiBookings').textContent = bookings;
+      document.getElementById('kpiCustomers').textContent = customers;
+      document.getElementById('kpiWhatsApp').textContent = whatsapp;
+      document.getElementById('kpiAI').textContent = 'Active';
+    }
+
+    async function loadStats() {
+      try {
+        const res = await fetch('/api/data');
+        const data = await res.json();
+        updateRevenueStats(data.records);
+        updateKPIs(data.records, data.businesses);
+      } catch (e) { console.error('stats load failed', e); }
+    }
+
+    // ==================== ADMIN SETUP ====================
+    const SETUP_KEY = 'sb_admin_setup_v1';
+    function loadAdminSetup() {
       try {
         const s = JSON.parse(localStorage.getItem(SETUP_KEY) || '{}');
-        document.getElementById('setupName').value = s.name || '';
-        document.getElementById('setupRole').value = s.role || '';
-        document.getElementById('setupPhone').value = s.phone || '';
-        document.getElementById('setupEmail').value = s.email || '';
-        document.getElementById('setupPin').value = s.pin || '4646';
-        document.getElementById('setupBrand').value = s.brand || 'Smart Booking SaaS';
-        document.getElementById('setupFooter').value = s.footer || 'Thank you for your booking!';
-        document.getElementById('setupAutoWa').checked = s.autoWa !== false;
-        if (s.defaultBiz) document.getElementById('setupDefaultBiz').value = s.defaultBiz;
+        document.getElementById('cfgAdminName').value = s.name || '';
+        document.getElementById('cfgBusinessName').value = s.businessName || '';
+        document.getElementById('cfgContactPhone').value = s.contactPhone || '';
+        document.getElementById('cfgContactEmail').value = s.contactEmail || '';
+        document.getElementById('cfgAddress').value = s.address || '';
+        document.getElementById('cfgBio').value = s.bio || '';
       } catch (e) {}
     }
 
-function saveAdminSetup() {
+    function saveAdminSetup() {
       const data = {
-        name: document.getElementById('setupName').value.trim(),
-        role: document.getElementById('setupRole').value.trim(),
-        phone: document.getElementById('setupPhone').value.trim(),
-        email: document.getElementById('setupEmail').value.trim(),
-        pin: document.getElementById('setupPin').value.trim() || '4646',
-        brand: document.getElementById('setupBrand').value.trim() || 'Smart Booking SaaS',
-        footer: document.getElementById('setupFooter').value.trim(),
-        autoWa: document.getElementById('setupAutoWa').checked,
-        defaultBiz: document.getElementById('setupDefaultBiz').value
+        name: document.getElementById('cfgAdminName').value.trim(),
+        businessName: document.getElementById('cfgBusinessName').value.trim(),
+        contactPhone: document.getElementById('cfgContactPhone').value.trim(),
+        contactEmail: document.getElementById('cfgContactEmail').value.trim(),
+        address: document.getElementById('cfgAddress').value.trim(),
+        bio: document.getElementById('cfgBio').value.trim()
       };
       localStorage.setItem(SETUP_KEY, JSON.stringify(data));
-      showSetupStatus('Setup saved!');
+      showToast('Admin setup saved!');
     }
 
-function applyDefaultBusiness() {
-      const biz = document.getElementById('setupDefaultBiz').value;
-      if (biz && allBusinesses[biz]) {
-        document.getElementById('bizSelect').value = biz;
-        document.getElementById('bizSelect').dispatchEvent(new Event('change'));
-        showSetupStatus('Switched to ' + allBusinesses[biz].name);
+    // Admin tab switching
+    document.addEventListener('click', function(e) {
+      const tabBtn = e.target.closest('.admin-tab');
+      if (tabBtn) {
+        document.querySelectorAll('.admin-tab').forEach(b => {
+          b.classList.remove('active');
+          b.setAttribute('aria-selected', 'false');
+        });
+        document.querySelectorAll('.admin-panel').forEach(p => p.classList.remove('active'));
+        tabBtn.classList.add('active');
+        tabBtn.setAttribute('aria-selected', 'true');
+        const panel = document.getElementById('admin-' + tabBtn.dataset.tab);
+        if (panel) panel.classList.add('active');
       }
-    }
+    });
 
-function copyAdminUrl() {
-      navigator.clipboard.writeText(window.location.origin + window.location.pathname).then(() => showSetupStatus('Admin URL copied!'));
-    }
-
-function copyClientUrl() {
-      const biz = document.getElementById('setupDefaultBiz').value;
-      const url = window.location.origin + '/?b=' + encodeURIComponent(biz);
-      navigator.clipboard.writeText(url).then(() => showSetupStatus('Client link copied!'));
-    }
-
-function showSetupStatus(msg) {
-      const el = document.getElementById('setupStatus');
-      el.textContent = msg;
-      setTimeout(() => el.textContent = '', 2000);
-    }
-
-async function loadBusinessConfig() {
+    // Business Config Selector
+    async function loadBusinessConfig() {
       const select = document.getElementById('configBizSelect');
-      const bizId = select.value;
+      const bizId = select?.value;
       if (!bizId) return;
-      currentConfigBizId = bizId;
-      fetch('/api/business/' + bizId + '/config')
-        .then(r => r.json())
-        .then(biz => {
-          // Profile tab
-          document.getElementById('cfgAdminName').value = biz.adminProfile?.adminName || '';
-          document.getElementById('cfgBusinessName').value = biz.adminProfile?.businessName || biz.name || '';
-          document.getElementById('cfgContactPhone').value = biz.adminProfile?.contactPhone || '';
-          document.getElementById('cfgContactEmail').value = biz.adminProfile?.contactEmail || '';
-          document.getElementById('cfgAddress').value = biz.adminProfile?.address || '';
-          document.getElementById('cfgBio').value = biz.adminProfile?.bio || '';
+      try {
+        const res = await fetch('/api/business/' + bizId + '/config');
+        const biz = await res.json();
 
-          // WhatsApp
-          document.getElementById('cfgWaNumber').value = biz.whatsapp?.businessNumber || '';
-          document.getElementById('cfgWaAutoConfirm').checked = biz.whatsapp?.sendConfirmationLink !== false;
-          document.getElementById('cfgWaTemplate').value = biz.whatsapp?.autoConfirmTemplate || 'Your booking for {{service}} on {{date}} at {{time}} is confirmed. Booking ID: {{bookingId}}. Thank you for choosing {{businessName}}!';
+        // Profile
+        document.getElementById('cfgAdminName').value = biz.adminProfile?.adminName || '';
+        document.getElementById('cfgBusinessName').value = biz.adminProfile?.businessName || biz.name || '';
+        document.getElementById('cfgContactPhone').value = biz.adminProfile?.contactPhone || '';
+        document.getElementById('cfgContactEmail').value = biz.adminProfile?.contactEmail || '';
+        document.getElementById('cfgAddress').value = biz.adminProfile?.address || '';
+        document.getElementById('cfgBio').value = biz.adminProfile?.bio || '';
 
-          // Services
-          renderServices(biz.services || []);
-          
-          // Staff
-          renderStaff(biz.staff || []);
-          
-          // Working Hours
-          renderWorkingHours(biz.workingHours || {});
-          
-          // Time Off
-          renderTimeOff(biz.timeOff || []);
-          
-          // UPI
-          document.getElementById('cfgUpiEnabled').checked = biz.upi?.enabled || false;
-          toggleUpiFields();
-          document.getElementById('cfgUpiId').value = biz.upi?.upiId || '';
-          document.getElementById('cfgUpiPayee').value = biz.upi?.payeeName || '';
-          document.getElementById('cfgUpiAmount').value = biz.upi?.advanceAmount || 0;
-          document.getElementById('cfgUpiType').value = biz.upi?.advanceType || 'fixed';
-          document.getElementById('cfgUpiPayeeName').value = biz.upi?.payeeName || '';
-          
-          currentConfigBizId = bizId;
-        })
-        .catch(e => console.error('Failed to load business config:', e));
+        // WhatsApp
+        document.getElementById('cfgWaNumber').value = biz.whatsapp?.businessNumber || '';
+        document.getElementById('cfgWaAutoConfirm').checked = biz.whatsapp?.sendConfirmationLink !== false;
+        document.getElementById('cfgWaTemplate').value = biz.whatsapp?.autoConfirmTemplate || 'Your booking for {{service}} on {{date}} at {{time}} is confirmed. Booking ID: {{bookingId}}. Thank you for choosing {{businessName}}!';
+
+        // Services
+        renderServices(biz.services || []);
+        // Staff
+        renderStaff(biz.staff || []);
+        // Working Hours
+        renderWorkingHours(biz.workingHours || {});
+        // Time Off
+        renderTimeOff(biz.timeOff || []);
+        // UPI
+        document.getElementById('cfgUpiEnabled').checked = biz.upi?.enabled || false;
+        toggleUpiFields();
+        document.getElementById('cfgUpiId').value = biz.upi?.upiId || '';
+        document.getElementById('cfgUpiPayee').value = biz.upi?.payeeName || '';
+        document.getElementById('cfgUpiAmount').value = biz.upi?.advanceAmount || 0;
+        document.getElementById('cfgUpiType').value = biz.upi?.advanceType || 'fixed';
+        document.getElementById('cfgUpiPayeeName').value = biz.upi?.payeeName || '';
+
+        currentConfigBizId = bizId;
+      } catch (e) { console.error('Failed to load business config:', e); }
     }
 
-async function saveBusinessConfig(section) {
+    function saveBusinessConfig(section) {
       if (!currentConfigBizId) return alert('Select a business first');
-      const bizId = currentConfigBizId;
-      
-      let updates = {};
+      const updates = {};
       if (section === 'profile' || section === 'all') {
         updates.adminProfile = {
           adminName: document.getElementById('cfgAdminName').value.trim(),
@@ -1563,30 +1979,24 @@ async function saveBusinessConfig(section) {
       })
       .then(r => r.json())
       .then(d => {
-        if (d.success) showConfigStatus('Saved successfully!');
+        if (d.success) showToast('Saved successfully!');
         else alert('Error: ' + d.error);
       })
       .catch(e => alert('Error: ' + e.message));
     }
 
-function saveAllBusinessConfig() {
+    function saveAllBusinessConfig() {
       saveBusinessConfig('all');
     }
 
-function showConfigStatus(msg) {
-      const el = document.getElementById('configStatus');
-      el.textContent = msg;
-      setTimeout(() => el.textContent = '', 2000);
-    }
-
-function toggleUpiFields() {
+    function toggleUpiFields() {
       const enabled = document.getElementById('cfgUpiEnabled').checked;
       document.getElementById('upiFields').style.display = enabled ? 'block' : 'none';
     }
 
-function generateTestUpiLink() {
+    function generateTestUpiLink() {
       const upiId = document.getElementById('cfgUpiId').value;
-      const payee = document.getElementById('cfgUpiPayee').value;
+      const payee = document.getElementById('cfgUpiPayeeName').value || document.getElementById('cfgUpiPayee').value;
       const amount = document.getElementById('testUpiAmount').value;
       const note = document.getElementById('testUpiNote').value;
       if (!upiId) return alert('Enter UPI ID first');
@@ -1594,33 +2004,35 @@ function generateTestUpiLink() {
       document.getElementById('upiLinkDisplay').textContent = link;
       document.getElementById('testUpiResult').style.display = 'block';
       document.getElementById('upiLinkAnchor').href = link;
-      document.getElementById('upiLinkAnchor').style.display = 'inline-block';
+      document.getElementById('upiLinkAnchor').style.display = 'inline-flex';
     }
 
-function copyUpiLink() {
+    function copyUpiLink() {
       const link = document.getElementById('upiLinkDisplay').textContent;
-      navigator.clipboard.writeText(link).then(() => alert('UPI Link copied!'));
+      navigator.clipboard.writeText(link).then(() => showToast('UPI Link copied!'));
     }
 
-function renderServices(services) {
+    // ==================== SERVICES ====================
+    function renderServices(services) {
       const list = document.getElementById('servicesList');
-      list.innerHTML = (services || []).map((s, i) => 
-        '<div class="service-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Service Name" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
-          '<input type="number" value="' + (s.price || 0) + '" placeholder="Price (₹)" min="0" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<input type="number" value="' + (s.duration || 30) + '" placeholder="Duration (mins)" min="5" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<button type="button" class="remove-btn" onclick="removeService(' + i + ')">Remove</button>' +
+      if (!list) return;
+      list.innerHTML = (services || []).map((s, i) =>
+        '<div class="list-item">' +
+          '<input type="text" value="' + escapeHtml(s.name || '') + '" placeholder="Service Name" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
+          '<input type="number" value="' + (s.price || 0) + '" placeholder="Price (₹)" min="0" class="price-input" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
+          '<input type="number" value="' + (s.duration || 30) + '" placeholder="Duration (mins)" min="5" class="duration-input" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
+          '<button type="button" class="btn-remove" onclick="removeService(' + i + ')" aria-label="Remove service"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>' +
         '</div>'
       ).join('');
     }
 
-function addService() {
+    function addService() {
       const name = document.getElementById('newServiceName').value.trim();
       const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
       const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
       if (!name) return alert('Enter service name');
       if (!currentConfigBizId) return alert('Select a business first');
-      
+
       fetch('/api/business/' + currentConfigBizId + '/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1635,100 +2047,102 @@ function addService() {
       });
     }
 
-function updateService(idx, el) {
-      // For simplicity, reload on change - in production, use debounced save
+    function updateService(idx, el) {
       loadBusinessConfig();
     }
 
-function removeService(idx) {
+    function removeService(idx) {
       if (!confirm('Remove this service?')) return;
-      // In a real implementation, this would call an API to remove the service
+      if (!currentConfigBizId) return;
       loadBusinessConfig();
     }
 
-function renderStaff(staff) {
+    // ==================== STAFF ====================
+    function renderStaff(staff) {
       const list = document.getElementById('staffList');
-      list.innerHTML = (staff || []).map((s, i) => 
-        '<div class="staff-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Staff Name" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)">' +
-          '<input type="text" value="' + (s.role || '') + '" placeholder="Role / Specialty" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="flex: 2;">' +
-          '<select data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="width: 120px;">' +
+      if (!list) return;
+      list.innerHTML = (staff || []).map((s, i) =>
+        '<div class="list-item">' +
+          '<input type="text" value="' + escapeHtml(s.name || '') + '" placeholder="Staff Name" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)">' +
+          '<input type="text" value="' + escapeHtml(s.role || '') + '" placeholder="Role / Specialty" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="flex: 2;">' +
+          '<select data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="width: 130px;">' +
             '<option value="active" ' + (s.status === 'active' ? 'selected' : '') + '>Active</option>' +
             '<option value="inactive" ' + (s.status === 'inactive' ? 'selected' : '') + '>Inactive</option>' +
           '</select>' +
-          '<button type="button" class="remove-btn" onclick="removeStaff(' + i + ')">Remove</button>' +
+          '<button type="button" class="btn-remove" onclick="removeStaff(' + i + ')" aria-label="Remove staff"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>' +
         '</div>'
       ).join('');
     }
 
-function addStaff() {
+    function addStaff() {
       const name = document.getElementById('newStaffName').value.trim();
       const role = document.getElementById('newStaffRole').value.trim();
       const status = document.getElementById('newStaffStatus').value;
       if (!name) return alert('Enter staff name');
       if (!currentConfigBizId) return alert('Select a business first');
-      
-      // In a real implementation, this would call an API
       loadBusinessConfig();
     }
 
-function updateStaff(idx, el) {
-      loadBusinessConfig();
-    }
-
-function removeStaff(idx) {
+    function updateStaff(idx, el) { loadBusinessConfig(); }
+    function removeStaff(idx) {
       if (!confirm('Remove this staff member?')) return;
+      if (!currentConfigBizId) return;
       loadBusinessConfig();
     }
 
-function renderWorkingHours(hours) {
+    // ==================== WORKING HOURS ====================
+    function renderWorkingHours(hours) {
       const grid = document.getElementById('workingHoursGrid');
+      if (!grid) return;
       const days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
       grid.innerHTML = days.map(day => {
         const h = hours[day] || { open: '10:00', close: '20:00', closed: day === 'sunday' };
-        return '<div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155;">' +
-          '<label style="font-weight: 600; text-transform: capitalize; display: block; margin-bottom: 8px;">' + day + '</label>' +
-          '<label><input type="checkbox" ' + (h.closed ? 'checked' : '') + ' onchange="updateHours(\\'' + day + '\\', this)"> Closed</label>' +
-          '<div style="display: flex; gap: 8px; margin-top: 8px;">' +
-            '<div style="flex: 1;"><label>Open</label><input type="time" value="' + h.open + '" onchange="updateHoursTime(\\'' + day + '\\', \\'open\\', this)"></div>' +
-            '<div style="flex: 1;"><label>Close</label><input type="time" value="' + h.close + '" onchange="updateHoursTime(\\'' + day + '\\', \\'close\\', this)"></div>' +
-          '</div></div>';
+        return '<div class="hour-card">' +
+          '<div class="hour-day">' + day.charAt(0).toUpperCase() + day.slice(1) + '</div>' +
+          '<div class="hour-row">' +
+            '<label><input type="checkbox" ' + (h.closed ? 'checked' : '') + ' onchange="updateHours(\\'' + day + '\\', this)"> Closed</label>' +
+          '</div>' +
+          '<div class="hour-row" style="margin-top: 8px;">' +
+            '<label>Open <input type="time" value="' + h.open + '" onchange="updateHoursTime(\\'' + day + '\\',\\'open\\',this)"></label>' +
+            '<label>Close <input type="time" value="' + h.close + '" onchange="updateHoursTime(\\'' + day + '\\',\\'close\\',this)"></label>' +
+          '</div>' +
+        '</div>';
       }).join('');
     }
 
-function updateHours(day, checkbox) {
-      // In a real implementation, this would save to the database
-    }
+    function updateHours(day, checkbox) {}
+    function updateHoursTime(day, field, input) {}
 
-function updateHoursTime(day, field, input) {
-      // In a real implementation, this would save to the database
-    }
-
-function renderTimeOff(timeOff) {
+    // ==================== TIME OFF ====================
+    function renderTimeOff(timeOff) {
       const list = document.getElementById('timeOffList');
-      list.innerHTML = (timeOff || []).map((t, i) => 
-        '<div class="timeoff-row">' +
-          '<strong>' + (t.reason || 'Time Off') + '</strong>: ' + (t.start || '') + ' to ' + (t.end || '') +
-          '<button type="button" class="remove-btn" onclick="removeTimeOff(' + i + ')">Remove</button>' +
+      if (!list) return;
+      list.innerHTML = (timeOff || []).map((t, i) =>
+        '<div class="list-item">' +
+          '<strong style="flex: 1;">' + escapeHtml(t.reason || 'Time Off') + '</strong>' +
+          '<span style="color: var(--text-secondary); font-size: 13px;">' + escapeHtml(t.start || '') + ' to ' + escapeHtml(t.end || '') + '</span>' +
+          '<button type="button" class="btn-remove" onclick="removeTimeOff(' + i + ')" aria-label="Remove time off"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>' +
         '</div>'
       ).join('');
     }
 
-function addTimeOff() {
+    function addTimeOff() {
       const start = document.getElementById('newTimeOffStart').value;
       const end = document.getElementById('newTimeOffEnd').value;
       const reason = document.getElementById('newTimeOffReason').value.trim();
       if (!start || !reason) return alert('Enter start date and reason');
-      // In a real implementation, this would save to the database
+      if (!currentConfigBizId) return alert('Select a business first');
       loadBusinessConfig();
     }
 
-function removeTimeOff(idx) {
+    function removeTimeOff(idx) {
       if (!confirm('Remove this time off?')) return;
+      if (!currentConfigBizId) return;
       loadBusinessConfig();
     }
 
-async function showUpiPayment(bookingId) {
+    // ==================== UPI PAYMENTS ====================
+    function showUpiPayment(bookingId) {
       const record = window.__lastRecords?.find(r => r.id === bookingId);
       if (!record) return alert('Booking not found');
       const db = JSON.parse(localStorage.getItem('database') || '{}');
@@ -1736,30 +2150,85 @@ async function showUpiPayment(bookingId) {
       if (!biz?.upi?.enabled) return alert('UPI not configured for this business');
       const upiId = biz.upi.upiId;
       const payee = biz.upi.payeeName;
-      const amount = biz.upi.advanceType === 'percentage' 
+      const amount = biz.upi.advanceType === 'percentage'
         ? (biz.upi.advanceAmount / 100) * (record.price || 0)
         : biz.upi.advanceAmount;
       const link = 'upi://pay?pa=' + encodeURIComponent(upiId) + '&pn=' + encodeURIComponent(payee) + '&am=' + amount + '&cu=INR&tn=' + encodeURIComponent('Advance for booking ' + bookingId);
       window.open(link, '_blank');
     }
 
-async function verifyAdvancePayment(bookingId) {
+    async function verifyAdvancePayment(id) {
       const utr = prompt('Enter UTR Reference Number:');
       if (!utr) return;
-      fetch('/api/booking/' + bookingId + '/upi/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ utrReference: utr })
-      }).then(r => r.json()).then(d => {
-        if (d.success) {
-          alert('Payment verified! Booking confirmed.');
-          loadBusinessConfig(); // reload to refresh
-        } else alert('Error: ' + d.error);
-      });
+      try {
+        const res = await fetch('/api/booking/' + id + '/upi/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ utrReference: utr })
+        });
+        const data = await res.json();
+        if (data.success) {
+          showToast('Payment verified! Booking confirmed.');
+          loadBusinessConfig();
+        } else alert('Error: ' + data.error);
+      } catch (e) { alert('Error: ' + e.message); }
     }
 
+    // ==================== ADD BUSINESS ====================
+    async function addBusiness() {
+      const name = document.getElementById('bName').value.trim();
+      const type = document.getElementById('bType').value.trim();
+      const details = document.getElementById('bDetails').value.trim();
+      const instructions = document.getElementById('bInst').value.trim();
+      if (!name || !type || !details) return alert('Please fill Name, Type and Details!');
 
-</script>
+      const res = await fetch('/api/businesses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, type, details, instructions })
+      });
+      const data = await res.json();
+      if (data.success) {
+        populateDropdown(data.businesses);
+        document.getElementById('bizSelect').value = data.id;
+        document.getElementById('bName').value = '';
+        document.getElementById('bType').value = '';
+        document.getElementById('bDetails').value = '';
+        document.getElementById('bInst').value = '';
+        resetChat();
+        document.getElementById('adminMsg').textContent = '✅ Business created and selected!';
+      }
+    }
+
+    // ==================== AUTH ====================
+    async function logout() {
+      try {
+        await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+      } catch (e) {}
+      window.location.reload();
+    }
+
+    // ==================== TOAST ====================
+    function showToast(message) {
+      const toast = document.createElement('div');
+      toast.textContent = message;
+      toast.style.cssText = 'position:fixed;bottom:24px;right:24px;background:var(--dark-blue);color:#fff;padding:12px 20px;border-radius:var(--radius-md);box-shadow:var(--shadow-lg);z-index:1000;font-size:13px;font-weight:500;animation:toastIn 0.3s cubic-bezier(0.22,1,0.36,1)';
+      document.body.appendChild(toast);
+      setTimeout(() => {
+        toast.style.animation = 'toastOut 0.2s ease-in forwards';
+        setTimeout(() => toast.remove(), 200);
+      }, 2500);
+      if (!document.getElementById('toastStyles')) {
+        const s = document.createElement('style');
+        s.id = 'toastStyles';
+        s.textContent = '@keyframes toastIn{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}@keyframes toastOut{from{opacity:1;transform:translateY(0)}to{opacity:0;transform:translateY(20px)}}';
+        document.head.appendChild(s);
+      }
+    }
+
+    // ==================== START ====================
+    init();
+  </script>
 </body>
 </html>`;
 }
@@ -1772,31 +2241,32 @@ function generateLoginPage() {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Smart Booking — Sign In</title>
   <link rel="manifest" href="/manifest.json">
-  <meta name="theme-color" content="#2563eb">
+  <meta name="theme-color" content="#0B1E47">
   <script>if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js").catch(function(){});}</script>
   <style>
     * { box-sizing: border-box; }
-    body { font-family: system-ui, -apple-system, sans-serif; background: #0b1120; color: #f8fafc; margin: 0; padding: 16px; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
-    .login-container { width: 100%; max-width: 420px; background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 32px; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #F3F6FA; color: #1A2A4A; margin: 0; padding: 16px; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+    .login-container { width: 100%; max-width: 420px; background: #FFFFFF; border: 1px solid #E8EDF5; border-radius: 20px; padding: 32px; box-shadow: 0 4px 24px rgba(11, 30, 71, 0.08); }
     .login-header { text-align: center; margin-bottom: 28px; }
-    .login-header .logo { font-size: 28px; font-weight: 800; background: linear-gradient(135deg, #6366f1, #06b6d4); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; margin-bottom: 8px; }
-    .login-header .subtitle { color: #94a3b8; font-size: 14px; }
-    .tabs { display: flex; gap: 8px; margin-bottom: 24px; background: #0f172a; padding: 4px; border-radius: 10px; }
-    .tab-btn { flex: 1; padding: 12px; border: none; background: transparent; color: #94a3b8; font-weight: 600; font-size: 14px; border-radius: 8px; cursor: pointer; transition: all 0.15s; }
-    .tab-btn.active { background: #2563eb; color: #fff; }
+    .login-header .logo { display: inline-flex; align-items: center; gap: 10px; font-size: 28px; font-weight: 800; background: linear-gradient(135deg, #0B1E47, #163375); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; margin-bottom: 8px; }
+    .login-header .logo svg { width: 36px; height: 36px; flex-shrink: 0; }
+    .login-header .subtitle { color: #6B7A99; font-size: 14px; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 24px; background: #E8EEFA; padding: 4px; border-radius: 10px; }
+    .tab-btn { flex: 1; padding: 12px; border: none; background: transparent; color: #6B7A99; font-weight: 600; font-size: 14px; border-radius: 8px; cursor: pointer; transition: all 0.15s; }
+    .tab-btn.active { background: #0B1E47; color: #FFFFFF; }
     .form-group { margin-bottom: 18px; }
-    label { display: block; font-size: 13px; color: #94a3b8; margin-bottom: 6px; }
-    input { width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 15px; }
-    input:focus { outline: 2px solid #2563eb; outline-offset: -2px; border-color: #2563eb; }
-    .btn { width: 100%; padding: 14px; border-radius: 10px; border: none; font-size: 15px; font-weight: 700; cursor: pointer; transition: all 0.15s; }
-    .btn-primary { background: #2563eb; color: #fff; }
-    .btn-primary:hover { background: #1d4ed8; }
-    .btn-ghost { background: transparent; border: 1px solid #334155; color: #cbd5e1; }
-    .btn-ghost:hover { background: #1e293b; border-color: #64748b; }
-    .error { color: #f87171; font-size: 13px; margin-bottom: 12px; min-height: 18px; text-align: center; }
-    .divider { display: flex; align-items: center; gap: 12px; margin: 20px 0; color: #64748b; font-size: 13px; }
-    .divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: #334155; }
-    .footer-text { text-align: center; color: #64748b; font-size: 13px; margin-top: 20px; }
+    label { display: block; font-size: 13px; color: #6B7A99; margin-bottom: 6px; }
+    input { width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid #E0E4EE; background: #F8FAFC; color: #1A2A4A; font-size: 15px; }
+    input:focus { outline: 2px solid #1A3A7A; outline-offset: -2px; border-color: #1A3A7A; }
+    .btn { width: 100%; padding: 14px; border-radius: 12px; border: none; font-size: 15px; font-weight: 700; cursor: pointer; transition: all 0.15s; }
+    .btn-primary { background: #0B1E47; color: #FFFFFF; }
+    .btn-primary:hover { background: #163A7A; }
+    .btn-ghost { background: transparent; border: 1px solid #E0E4EE; color: #4A5A8A; }
+    .btn-ghost:hover { background: #E8EEFA; border-color: #B4C6E0; }
+    .error { color: #E86C6C; font-size: 13px; margin-bottom: 12px; min-height: 18px; text-align: center; }
+    .divider { display: flex; align-items: center; gap: 12px; margin: 20px 0; color: #94A3B8; font-size: 13px; }
+    .divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: #E0E4EE; }
+    .footer-text { text-align: center; color: #94A3B8; font-size: 13px; margin-top: 20px; }
     .hidden { display: none !important; }
     @media (max-width: 480px) {
       body { padding: 12px; }
@@ -1807,12 +2277,19 @@ function generateLoginPage() {
 <body>
   <div class="login-container">
     <div class="login-header">
-      <div class="logo">Smart Booking</div>
+      <div class="logo">
+        <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="#0B1E47"/>
+          <path d="M10 10L16 16L22 10" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M16 16V22" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>
+        Smart Booking
+      </div>
       <div class="subtitle">Enterprise Booking & Support SaaS</div>
     </div>
-    
+
     <div class="tabs" role="tablist">
-      <button type="button" role="tab" class="tab-btn active" id="tabLogin" aria-selected="true" onclick="switchTab('login')">Login</button>
+      <button type="button" role="tab" class="tab-btn active" id="tabLogin" aria-selected="true" onclick="switchTab('login')">Sign In</button>
       <button type="button" role="tab" class="tab-btn" id="tabSignup" aria-selected="false" onclick="switchTab('signup')">Sign Up</button>
     </div>
 
@@ -1827,7 +2304,7 @@ function generateLoginPage() {
         <label for="loginPassword">Password</label>
         <input type="password" id="loginPassword" autocomplete="current-password" required placeholder="••••••••">
       </div>
-      <button type="submit" class="btn btn-primary">Login</button>
+      <button type="submit" class="btn btn-primary">Sign In</button>
     </form>
 
     <form id="formSignup" class="hidden" novalidate>
@@ -1876,7 +2353,7 @@ function generateLoginPage() {
       const btn = e.target.querySelector('button[type="submit"]');
       const originalText = btn.textContent;
       btn.disabled = true;
-      btn.textContent = 'Logging in...';
+      btn.textContent = 'Signing in...';
 
       try {
         const res = await fetch('/api/auth/login', {
@@ -1892,7 +2369,7 @@ function generateLoginPage() {
         if (data.success) {
           window.location.reload();
         } else {
-          showError(data.error || 'Login failed');
+          showError(data.error || 'Sign in failed');
         }
       } catch (err) {
         showError('Network error. Please try again.');
@@ -1942,59 +2419,33 @@ function generateLoginPage() {
 </html>`;
 }
 
-app.get("/manifest.json", (req, res) => { 
-  res.json({ 
-    name: "AI Support and Booking SaaS", 
-    short_name: "AI Agent SaaS", 
-    start_url: "/", 
-    display: "standalone", 
-    background_color: "#0b1120", 
-    theme_color: "#2563eb", 
-    icons: [{ src: "https://cdn-icons-png.flaticon.com/512/4712/4712035.png", sizes: "512x512", type: "image/png" }] 
-  }); 
+app.get("/manifest.json", (req, res) => {
+  res.json({
+    name: "Smart Booking — AI Appointment & Business SaaS",
+    short_name: "Smart Booking",
+    start_url: "/",
+    display: "standalone",
+    background_color: "#F3F6FA",
+    theme_color: "#0B1E47",
+    icons: [{ src: "https://cdn-icons-png.flaticon.com/512/4712/4712035.png", sizes: "512x512", type: "image/png" }]
+  });
 });
 
-app.get("/sw.js", (req, res) => { 
-  res.type("application/javascript"); 
-  res.send("self.addEventListener('fetch', function() {});"); 
+app.get("/sw.js", (req, res) => {
+  res.type('application/javascript').send(`self.addEventListener('install', e => self.skipWaiting());
+self.addEventListener('activate', e => self.clients.claim());
+self.addEventListener('fetch', e => e.respondWith(caches.match(e.request).then(r => r || fetch(e.request))));`);
 });
 
-app.get("/manifest.json", (req, res) => { 
-  res.json({ 
-    name: "AI Support and Booking SaaS", 
-    short_name: "AI Agent SaaS", 
-    start_url: "/", 
-    display: "standalone", 
-    background_color: "#0b1120", 
-    theme_color: "#2563eb", 
-    icons: [{ src: "https://cdn-icons-png.flaticon.com/512/4712/4712035.png", sizes: "512x512", type: "image/png" }] 
-  }); 
+app.get("/", optionalAuth, (req, res) => {
+  if (req.user) res.send(generateDashboard(req.user));
+  else res.send(generateLoginPage());
 });
 
-app.get("/sw.js", (req, res) => { 
-  res.type("application/javascript"); 
-  res.send("self.addEventListener('fetch', function() {});"); 
+app.get("/", optionalAuth, (req, res) => {
+  if (req.user) res.send(generateDashboard(req.user));
+  else res.send(generateLoginPage());
 });
 
-app.get("/manifest.json", (req, res) => { 
-  res.json({ 
-    name: "AI Support and Booking SaaS", 
-    short_name: "AI Agent SaaS", 
-    start_url: "/", 
-    display: "standalone", 
-    background_color: "#0b1120", 
-    theme_color: "#2563eb", 
-    icons: [{ src: "https://cdn-icons-png.flaticon.com/512/4712/4712035.png", sizes: "512x512", type: "image/png" }] 
-  }); 
-});
-
-app.get("/sw.js", (req, res) => { 
-  res.type("application/javascript"); 
-  res.send("self.addEventListener('fetch', function() {});"); 
-});
-
-app.get('/privacy', (req, res) => res.send('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy Policy - Smart Booking</title><style>body{font-family:sans-serif;max-width:720px;margin:30px auto;padding:0 16px;background:#0f172a;color:#e2e8f0;line-height:1.6}h1,h2{color:#38bdf8}</style></head><body><h1>Privacy Policy - Smart Booking (SB)</h1><p>Effective Date: November 2026</p><p>Smart Booking (SB) collects only the information needed to manage business appointments and customer support (business name, customer name, phone number, and booking details).</p><h2>Data Usage & Security</h2><p>Data is stored securely on MongoDB Atlas and is never sold to third parties. WhatsApp messages are opened directly on your device.</p><h2>Contact</h2><p>For data deletion or support, contact Smart Booking Support via the app.</p></body></html>'));
-
-app.listen(process.env.PORT || 3000, () => {
-  console.log('Smart Booking running at http://localhost:3000');
-});
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => console.log("Server running on http://localhost:" + PORT));
