@@ -587,11 +587,11 @@ function generateDashboard(user) {
 
     .btn-logout {
       padding: 8px 16px; border-radius: var(--radius-md);
-      background: transparent; border: 1px solid var(--border);
-      color: var(--text-secondary); font-size: 13px; font-weight: 600;
+      background: #DC2626 !important; border: 1px solid #EF4444 !important;
+      color: #FFFFFF !important; font-size: 13px; font-weight: 600;
       cursor: pointer; transition: all var(--transition-fast);
     }
-    .btn-logout:hover { background: rgba(220, 38, 38, 0.15); border-color: #DC2626; color: #FCA5A5; }
+    .btn-logout:hover { background: #B91C1C !important; }
     .btn-logout:active { transform: scale(0.96); }
 
     /* Drawer Backdrop */
