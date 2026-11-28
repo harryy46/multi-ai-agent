@@ -1167,7 +1167,7 @@ document.body.addEventListener('click', function(e) {
         btn.setAttribute('aria-expanded', String(isOpen));
         panel.style.display = isOpen ? 'block' : 'none';
       }
-    }
+    });
 
 document.addEventListener('click', function(e) {
       const tabBtn = e.target.closest('.tab-btn[data-tab]');
@@ -1177,7 +1177,7 @@ document.addEventListener('click', function(e) {
         tabBtn.classList.add('active');
         document.getElementById('tab-' + tabBtn.dataset.tab).classList.add('active');
       }
-    }
+    });
 
 const originalRender = renderRecords;
     renderRecords = function(records) {
@@ -1193,7 +1193,7 @@ function toggleAccordion(panelId, btn) {
       panel.style.display = isOpen ? 'block' : 'none';
     }
 
-function logout() {
+async function logout() {
       try {
         await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
         window.location.reload();
@@ -1202,7 +1202,7 @@ function logout() {
       }
     }
 
-function loadStats() {
+async function loadStats() {
       try {
         const res = await fetch('/api/data');
         const data = await res.json();
@@ -1247,7 +1247,7 @@ function resetChat() {
       document.getElementById('chatBox').innerHTML = '<div class="msg bot">Welcome! <b>' + bName + '</b> How can I help you today?</div>';
     }
 
-function init() {
+async function init() {
       const res = await fetch('/api/data');
       const data = await res.json();
       populateDropdown(data.businesses);
@@ -1258,7 +1258,7 @@ function init() {
       loadBusinessConfig();
     }
 
-function copyClientLink() {
+async function copyClientLink() {
       const id = document.getElementById('bizSelect').value;
       const url = window.location.origin + '/?b=' + encodeURIComponent(id);
       if (navigator.clipboard) {
@@ -1266,7 +1266,7 @@ function copyClientLink() {
       } else { prompt('Copy link:', url); }
     }
 
-function sendMsg() {
+async function sendMsg() {
       const input = document.getElementById('msgInput');
       const btn = document.getElementById('sendBtn');
       const text = input.value.trim();
@@ -1370,7 +1370,7 @@ function setBookingFilter(status) {
       renderRecords(window.__lastRecords || []);
     }
 
-function updateBookingStatus(id, status) {
+async function updateBookingStatus(id, status) {
       if (status === 'cancelled' && !confirm('Cancel this booking?')) return;
       try {
         await fetch('/api/booking/' + id, {
@@ -1395,7 +1395,7 @@ function openReceipt(id, biz, name, phone, type, details) {
       win.document.write('<html><head><title>Receipt ' + id + '</title><style>body{font-family:sans-serif;padding:20px;background:#0b1120;color:#f8fafc}.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:20px;max-width:400px;margin:0 auto}</style></head><body><div class="card"><h2>Booking Receipt</h2><p><b>ID:</b> ' + id + '</p><p><b>Business:</b> ' + biz + '</p><p><b>Customer:</b> ' + name + ' (' + phone + ')</p><p><b>Type:</b> ' + type + '</p><p><b>Details:</b> ' + details + '</p><p class="muted">Smart Booking SaaS</p></div></body></html>');
     }
 
-function addBusiness() {
+async function addBusiness() {
       const name = document.getElementById('bName').value.trim();
       const type = document.getElementById('bType').value.trim();
       const details = document.getElementById('bDetails').value.trim();
@@ -1476,7 +1476,7 @@ function showSetupStatus(msg) {
       setTimeout(() => el.textContent = '', 2000);
     }
 
-function loadBusinessConfig() {
+async function loadBusinessConfig() {
       const select = document.getElementById('configBizSelect');
       const bizId = select.value;
       if (!bizId) return;
@@ -1523,7 +1523,7 @@ function loadBusinessConfig() {
         .catch(e => console.error('Failed to load business config:', e));
     }
 
-function saveBusinessConfig(section) {
+async function saveBusinessConfig(section) {
       if (!currentConfigBizId) return alert('Select a business first');
       const bizId = currentConfigBizId;
       
@@ -1728,7 +1728,7 @@ function removeTimeOff(idx) {
       loadBusinessConfig();
     }
 
-function showUpiPayment(bookingId) {
+async function showUpiPayment(bookingId) {
       const record = window.__lastRecords?.find(r => r.id === bookingId);
       if (!record) return alert('Booking not found');
       const db = JSON.parse(localStorage.getItem('database') || '{}');
@@ -1743,7 +1743,7 @@ function showUpiPayment(bookingId) {
       window.open(link, '_blank');
     }
 
-function verifyAdvancePayment(bookingId) {
+async function verifyAdvancePayment(bookingId) {
       const utr = prompt('Enter UTR Reference Number:');
       if (!utr) return;
       fetch('/api/booking/' + bookingId + '/upi/verify', {
