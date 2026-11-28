@@ -1152,20 +1152,12 @@ function generateDashboard(user) {
   </div>
 
   <script>
-    let chatHistory = [];
+let chatHistory = [];
     let allBusinesses = {};
     let currentBookingFilter = 'all';
     let currentConfigBizId = null;
 
-    function toggleAccordion(panelId, btn) {
-      const panel = document.getElementById(panelId);
-      if (!panel) return;
-      const isOpen = panel.classList.toggle('open');
-      btn.setAttribute('aria-expanded', String(isOpen));
-      panel.style.display = isOpen ? 'block' : 'none';
-    }
-
-    document.body.addEventListener('click', function(e) {
+document.body.addEventListener('click', function(e) {
       const btn = e.target.closest('.accordion-btn[data-target]');
       if (btn) {
         const targetId = btn.getAttribute('data-target');
@@ -1175,10 +1167,9 @@ function generateDashboard(user) {
         btn.setAttribute('aria-expanded', String(isOpen));
         panel.style.display = isOpen ? 'block' : 'none';
       }
-    });
+    }
 
-    // Tab switching for Admin Setup Center
-    document.addEventListener('click', function(e) {
+document.addEventListener('click', function(e) {
       const tabBtn = e.target.closest('.tab-btn[data-tab]');
       if (tabBtn) {
         document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -1186,9 +1177,23 @@ function generateDashboard(user) {
         tabBtn.classList.add('active');
         document.getElementById('tab-' + tabBtn.dataset.tab).classList.add('active');
       }
-    });
+    }
 
-    async function logout() {
+const originalRender = renderRecords;
+    renderRecords = function(records) {
+      window.__lastRecords = records;
+      originalRender(records);
+    };
+
+function toggleAccordion(panelId, btn) {
+      const panel = document.getElementById(panelId);
+      if (!panel) return;
+      const isOpen = panel.classList.toggle('open');
+      btn.setAttribute('aria-expanded', String(isOpen));
+      panel.style.display = isOpen ? 'block' : 'none';
+    }
+
+function logout() {
       try {
         await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
         window.location.reload();
@@ -1197,7 +1202,7 @@ function generateDashboard(user) {
       }
     }
 
-    async function loadStats() {
+function loadStats() {
       try {
         const res = await fetch('/api/data');
         const data = await res.json();
@@ -1206,12 +1211,7 @@ function generateDashboard(user) {
       } catch (e) { console.error('stats load failed', e); }
     }
 
-    let allBusinesses = {};
-    let currentBookingFilter = 'all';
-    let currentConfigBizId = null;
-    let chatHistory = [];
-
-    function populateDropdown(businesses, selectId) {
+function populateDropdown(businesses, selectId) {
       allBusinesses = businesses;
       const sel = document.getElementById(selectId || 'bizSelect');
       const currentVal = sel.value;
@@ -1240,14 +1240,14 @@ function generateDashboard(user) {
       }
     }
 
-    function resetChat() {
+function resetChat() {
       chatHistory = [];
       const bizId = document.getElementById('bizSelect').value;
       const bName = allBusinesses[bizId] ? allBusinesses[bizId].name : 'AI Assistant';
       document.getElementById('chatBox').innerHTML = '<div class="msg bot">Welcome! <b>' + bName + '</b> How can I help you today?</div>';
     }
 
-    async function init() {
+function init() {
       const res = await fetch('/api/data');
       const data = await res.json();
       populateDropdown(data.businesses);
@@ -1258,7 +1258,7 @@ function generateDashboard(user) {
       loadBusinessConfig();
     }
 
-    function copyClientLink() {
+function copyClientLink() {
       const id = document.getElementById('bizSelect').value;
       const url = window.location.origin + '/?b=' + encodeURIComponent(id);
       if (navigator.clipboard) {
@@ -1266,7 +1266,7 @@ function generateDashboard(user) {
       } else { prompt('Copy link:', url); }
     }
 
-    async function sendMsg() {
+function sendMsg() {
       const input = document.getElementById('msgInput');
       const btn = document.getElementById('sendBtn');
       const text = input.value.trim();
@@ -1308,7 +1308,7 @@ function generateDashboard(user) {
       chatBox.scrollTop = chatBox.scrollHeight;
     }
 
-    function renderRecords(records) {
+function renderRecords(records) {
       const box = document.getElementById('recordsBox');
       if (!records || records.length === 0) {
         box.innerHTML = '<p class="muted" style="padding:12px;">No bookings found.</p>';
@@ -1353,7 +1353,7 @@ function generateDashboard(user) {
       box.innerHTML = html || '<p class="muted" style="padding:12px;">No bookings match the current filter.</p>';
     }
 
-    function filterBookings() {
+function filterBookings() {
       const q = document.getElementById('bkSearch').value.toLowerCase();
       const rows = document.querySelectorAll('#recordsBox .record');
       rows.forEach(row => {
@@ -1362,7 +1362,7 @@ function generateDashboard(user) {
       });
     }
 
-    function setBookingFilter(status) {
+function setBookingFilter(status) {
       currentBookingFilter = status;
       document.querySelectorAll('.bk-filter').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.status === status);
@@ -1370,13 +1370,7 @@ function generateDashboard(user) {
       renderRecords(window.__lastRecords || []);
     }
 
-    const originalRender = renderRecords;
-    renderRecords = function(records) {
-      window.__lastRecords = records;
-      originalRender(records);
-    };
-
-    async function updateBookingStatus(id, status) {
+function updateBookingStatus(id, status) {
       if (status === 'cancelled' && !confirm('Cancel this booking?')) return;
       try {
         await fetch('/api/booking/' + id, {
@@ -1390,43 +1384,18 @@ function generateDashboard(user) {
       } catch (e) { alert('Failed: ' + e.message); }
     }
 
-    function openWhatsApp(phone, id, biz, type, details) {
+function openWhatsApp(phone, id, biz, type, details) {
       const clean = phone.replace(/\\D/g, '');
       const msg = encodeURIComponent('Booking ' + id + ' at ' + biz + ': ' + type + ' - ' + details);
       window.open('https://wa.me/' + clean + '?text=' + msg, '_blank');
     }
 
-    function openReceipt(id, biz, name, phone, type, details) {
+function openReceipt(id, biz, name, phone, type, details) {
       const win = window.open('', '_blank');
       win.document.write('<html><head><title>Receipt ' + id + '</title><style>body{font-family:sans-serif;padding:20px;background:#0b1120;color:#f8fafc}.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:20px;max-width:400px;margin:0 auto}</style></head><body><div class="card"><h2>Booking Receipt</h2><p><b>ID:</b> ' + id + '</p><p><b>Business:</b> ' + biz + '</p><p><b>Customer:</b> ' + name + ' (' + phone + ')</p><p><b>Type:</b> ' + type + '</p><p><b>Details:</b> ' + details + '</p><p class="muted">Smart Booking SaaS</p></div></body></html>');
     }
 
-    async function updateBookingStatus(id, status) {
-      if (status === 'cancelled' && !confirm('Cancel this booking?')) return;
-      try {
-        await fetch('/api/booking/' + id, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ status })
-        });
-        const res = await fetch('/api/data');
-        const data = await res.json();
-        renderRecords(data.records);
-      } catch (e) { alert('Failed: ' + e.message); }
-    }
-
-    function openWhatsApp(phone, id, biz, type, details) {
-      const clean = phone.replace(/\\D/g, '');
-      const msg = encodeURIComponent('Booking ' + id + ' at ' + biz + ': ' + type + ' - ' + details);
-      window.open('https://wa.me/' + clean + '?text=' + msg, '_blank');
-    }
-
-    function openReceipt(id, biz, name, phone, type, details) {
-      const win = window.open('', '_blank');
-      win.document.write('<html><head><title>Receipt ' + id + '</title><style>body{font-family:sans-serif;padding:20px;background:#0b1120;color:#f8fafc}.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:20px;max-width:400px;margin:0 auto}</style></head><body><div class="card"><h2>Booking Receipt</h2><p><b>ID:</b> ' + id + '</p><p><b>Business:</b> ' + biz + '</p><p><b>Customer:</b> ' + name + ' (' + phone + ')</p><p><b>Type:</b> ' + type + '</p><p><b>Details:</b> ' + details + '</p><p class="muted">Smart Booking SaaS</p></div></body></html>');
-    }
-
-    async function addBusiness() {
+function addBusiness() {
       const name = document.getElementById('bName').value.trim();
       const type = document.getElementById('bType').value.trim();
       const details = document.getElementById('bDetails').value.trim();
@@ -1451,8 +1420,7 @@ function generateDashboard(user) {
       }
     }
 
-    const SETUP_KEY = 'sb_admin_setup_v1';
-    function loadAdminSetup() {
+function loadAdminSetup() {
       try {
         const s = JSON.parse(localStorage.getItem(SETUP_KEY) || '{}');
         document.getElementById('setupName').value = s.name || '';
@@ -1467,7 +1435,7 @@ function generateDashboard(user) {
       } catch (e) {}
     }
 
-    function saveAdminSetup() {
+function saveAdminSetup() {
       const data = {
         name: document.getElementById('setupName').value.trim(),
         role: document.getElementById('setupRole').value.trim(),
@@ -1483,7 +1451,7 @@ function generateDashboard(user) {
       showSetupStatus('Setup saved!');
     }
 
-    function applyDefaultBusiness() {
+function applyDefaultBusiness() {
       const biz = document.getElementById('setupDefaultBiz').value;
       if (biz && allBusinesses[biz]) {
         document.getElementById('bizSelect').value = biz;
@@ -1492,55 +1460,23 @@ function generateDashboard(user) {
       }
     }
 
-    function copyAdminUrl() {
+function copyAdminUrl() {
       navigator.clipboard.writeText(window.location.origin + window.location.pathname).then(() => showSetupStatus('Admin URL copied!'));
     }
 
-    function copyClientUrl() {
+function copyClientUrl() {
       const biz = document.getElementById('setupDefaultBiz').value;
       const url = window.location.origin + '/?b=' + encodeURIComponent(biz);
       navigator.clipboard.writeText(url).then(() => showSetupStatus('Client link copied!'));
     }
 
-    function showSetupStatus(msg) {
+function showSetupStatus(msg) {
       const el = document.getElementById('setupStatus');
       el.textContent = msg;
       setTimeout(() => el.textContent = '', 2000);
     }
 
-    function toggleAccordion(panelId, btn) {
-      const panel = document.getElementById(panelId);
-      if (!panel) return;
-      const isOpen = panel.classList.toggle('open');
-      btn.setAttribute('aria-expanded', String(isOpen));
-      panel.style.display = isOpen ? 'block' : 'none';
-    }
-
-    document.body.addEventListener('click', function(e) {
-      const btn = e.target.closest('.accordion-btn[data-target]');
-      if (btn) {
-        const targetId = btn.getAttribute('data-target');
-        const panel = document.getElementById(targetId);
-        if (!panel) return;
-        const isOpen = panel.classList.toggle('open');
-        btn.setAttribute('aria-expanded', String(isOpen));
-        panel.style.display = isOpen ? 'block' : 'none';
-      }
-    });
-
-    // Tab switching for Admin Setup Center
-    document.addEventListener('click', function(e) {
-      const tabBtn = e.target.closest('.tab-btn[data-tab]');
-      if (tabBtn) {
-        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-        document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
-        tabBtn.classList.add('active');
-        document.getElementById('tab-' + tabBtn.dataset.tab).classList.add('active');
-      }
-    });
-
-    // Business Config Selector
-    function loadBusinessConfig() {
+function loadBusinessConfig() {
       const select = document.getElementById('configBizSelect');
       const bizId = select.value;
       if (!bizId) return;
@@ -1587,7 +1523,7 @@ function generateDashboard(user) {
         .catch(e => console.error('Failed to load business config:', e));
     }
 
-    function saveBusinessConfig(section) {
+function saveBusinessConfig(section) {
       if (!currentConfigBizId) return alert('Select a business first');
       const bizId = currentConfigBizId;
       
@@ -1633,22 +1569,22 @@ function generateDashboard(user) {
       .catch(e => alert('Error: ' + e.message));
     }
 
-    function saveAllBusinessConfig() {
+function saveAllBusinessConfig() {
       saveBusinessConfig('all');
     }
 
-    function showConfigStatus(msg) {
+function showConfigStatus(msg) {
       const el = document.getElementById('configStatus');
       el.textContent = msg;
       setTimeout(() => el.textContent = '', 2000);
     }
 
-    function toggleUpiFields() {
+function toggleUpiFields() {
       const enabled = document.getElementById('cfgUpiEnabled').checked;
       document.getElementById('upiFields').style.display = enabled ? 'block' : 'none';
     }
 
-    function generateTestUpiLink() {
+function generateTestUpiLink() {
       const upiId = document.getElementById('cfgUpiId').value;
       const payee = document.getElementById('cfgUpiPayee').value;
       const amount = document.getElementById('testUpiAmount').value;
@@ -1661,18 +1597,12 @@ function generateDashboard(user) {
       document.getElementById('upiLinkAnchor').style.display = 'inline-block';
     }
 
-    function copyUpiLink() {
+function copyUpiLink() {
       const link = document.getElementById('upiLinkDisplay').textContent;
       navigator.clipboard.writeText(link).then(() => alert('UPI Link copied!'));
     }
 
-    function toggleUpiFields() {
-      const enabled = document.getElementById('cfgUpiEnabled').checked;
-      document.getElementById('upiFields').style.display = enabled ? 'block' : 'none';
-    }
-
-    // Services
-    function renderServices(services) {
+function renderServices(services) {
       const list = document.getElementById('servicesList');
       list.innerHTML = (services || []).map((s, i) => 
         '<div class="service-row">' +
@@ -1684,7 +1614,7 @@ function generateDashboard(user) {
       ).join('');
     }
 
-    function addService() {
+function addService() {
       const name = document.getElementById('newServiceName').value.trim();
       const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
       const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
@@ -1705,19 +1635,18 @@ function generateDashboard(user) {
       });
     }
 
-    function updateService(idx, el) {
+function updateService(idx, el) {
       // For simplicity, reload on change - in production, use debounced save
       loadBusinessConfig();
     }
 
-    function removeService(idx) {
+function removeService(idx) {
       if (!confirm('Remove this service?')) return;
       // In a real implementation, this would call an API to remove the service
       loadBusinessConfig();
     }
 
-    // Staff
-    function renderStaff(staff) {
+function renderStaff(staff) {
       const list = document.getElementById('staffList');
       list.innerHTML = (staff || []).map((s, i) => 
         '<div class="staff-row">' +
@@ -1732,7 +1661,7 @@ function generateDashboard(user) {
       ).join('');
     }
 
-    function addStaff() {
+function addStaff() {
       const name = document.getElementById('newStaffName').value.trim();
       const role = document.getElementById('newStaffRole').value.trim();
       const status = document.getElementById('newStaffStatus').value;
@@ -1743,17 +1672,16 @@ function generateDashboard(user) {
       loadBusinessConfig();
     }
 
-    function updateStaff(idx, el) {
+function updateStaff(idx, el) {
       loadBusinessConfig();
     }
 
-    function removeStaff(idx) {
+function removeStaff(idx) {
       if (!confirm('Remove this staff member?')) return;
       loadBusinessConfig();
     }
 
-    // Working Hours
-    function renderWorkingHours(hours) {
+function renderWorkingHours(hours) {
       const grid = document.getElementById('workingHoursGrid');
       const days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
       grid.innerHTML = days.map(day => {
@@ -1768,16 +1696,15 @@ function generateDashboard(user) {
       }).join('');
     }
 
-    function updateHours(day, checkbox) {
+function updateHours(day, checkbox) {
       // In a real implementation, this would save to the database
     }
 
-    function updateHoursTime(day, field, input) {
+function updateHoursTime(day, field, input) {
       // In a real implementation, this would save to the database
     }
 
-    // Time Off
-    function renderTimeOff(timeOff) {
+function renderTimeOff(timeOff) {
       const list = document.getElementById('timeOffList');
       list.innerHTML = (timeOff || []).map((t, i) => 
         '<div class="timeoff-row">' +
@@ -1787,7 +1714,7 @@ function generateDashboard(user) {
       ).join('');
     }
 
-    function addTimeOff() {
+function addTimeOff() {
       const start = document.getElementById('newTimeOffStart').value;
       const end = document.getElementById('newTimeOffEnd').value;
       const reason = document.getElementById('newTimeOffReason').value.trim();
@@ -1796,42 +1723,12 @@ function generateDashboard(user) {
       loadBusinessConfig();
     }
 
-    function removeTimeOff(idx) {
+function removeTimeOff(idx) {
       if (!confirm('Remove this time off?')) return;
       loadBusinessConfig();
     }
 
-    function generateTestUpiLink() {
-      const upiId = document.getElementById('cfgUpiId').value;
-      const payee = document.getElementById('cfgUpiPayeeName').value || document.getElementById('cfgUpiPayee').value;
-      const amount = document.getElementById('testUpiAmount').value;
-      const note = document.getElementById('testUpiNote').value;
-      if (!upiId) return alert('Enter UPI ID first');
-      const link = 'upi://pay?pa=' + encodeURIComponent(upiId) + '&pn=' + encodeURIComponent(payee) + '&am=' + amount + '&cu=INR&tn=' + encodeURIComponent(note);
-      document.getElementById('upiLinkDisplay').textContent = link;
-      document.getElementById('testUpiResult').style.display = 'block';
-      document.getElementById('upiLinkAnchor').href = link;
-      document.getElementById('upiLinkAnchor').style.display = 'inline-block';
-    }
-
-    function copyUpiLink() {
-      const link = document.getElementById('upiLinkDisplay').textContent;
-      navigator.clipboard.writeText(link).then(() => alert('UPI Link copied!'));
-    }
-
-    function toggleUpiFields() {
-      const enabled = document.getElementById('cfgUpiEnabled').checked;
-      document.getElementById('upiFields').style.display = enabled ? 'block' : 'none';
-    }
-
-    // WhatsApp for bookings
-    function openWhatsApp(phone, id, biz, type, details) {
-      const clean = phone.replace(/\\D/g, '');
-      const msg = encodeURIComponent('Booking ' + id + ' at ' + biz + ': ' + type + ' - ' + details);
-      window.open('https://wa.me/' + clean + '?text=' + msg, '_blank');
-    }
-
-    function showUpiPayment(bookingId) {
+function showUpiPayment(bookingId) {
       const record = window.__lastRecords?.find(r => r.id === bookingId);
       if (!record) return alert('Booking not found');
       const db = JSON.parse(localStorage.getItem('database') || '{}');
@@ -1846,7 +1743,7 @@ function generateDashboard(user) {
       window.open(link, '_blank');
     }
 
-    function verifyAdvancePayment(bookingId) {
+function verifyAdvancePayment(bookingId) {
       const utr = prompt('Enter UTR Reference Number:');
       if (!utr) return;
       fetch('/api/booking/' + bookingId + '/upi/verify', {
@@ -1861,1081 +1758,8 @@ function generateDashboard(user) {
       });
     }
 
-    function showUpiPayment(bookingId) {
-      const record = window.__lastRecords?.find(r => r.id === bookingId);
-      if (!record) return alert('Booking not found');
-      // This would open a modal or redirect to UPI payment
-      alert('UPI payment link would open here for booking ' + bookingId);
-    }
 
-    async function verifyAdvancePayment(id) {
-      const utr = prompt('Enter UTR Reference Number:');
-      if (!utr) return;
-      try {
-        const res = await fetch('/api/booking/' + id + '/upi/verify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ utrReference: utr })
-        });
-        const data = await res.json();
-        if (data.success) {
-          alert('Payment verified! Booking confirmed.');
-          loadBusinessConfig();
-        } else alert('Error: ' + data.error);
-      } catch (e) { alert('Error: ' + e.message); }
-    }
-
-    // Open WhatsApp with booking confirmation
-    function openWhatsApp(phone, id, biz, type, details) {
-      const clean = phone.replace(/\\D/g, '');
-      const msg = encodeURIComponent('Booking ' + id + ' at ' + biz + ': ' + type + ' - ' + details);
-      window.open('https://wa.me/' + clean + '?text=' + msg, '_blank');
-    }
-
-    async function loadBusinessConfig() {
-      const select = document.getElementById('configBizSelect');
-      const bizId = select.value;
-      if (!bizId) return;
-      try {
-        const res = await fetch('/api/business/' + bizId + '/config');
-        const biz = await res.json();
-        
-        // Profile tab
-        document.getElementById('cfgAdminName').value = biz.adminProfile?.adminName || '';
-        document.getElementById('cfgBusinessName').value = biz.adminProfile?.businessName || biz.name || '';
-        document.getElementById('cfgContactPhone').value = biz.adminProfile?.contactPhone || '';
-        document.getElementById('cfgContactEmail').value = biz.adminProfile?.contactEmail || '';
-        document.getElementById('cfgAddress').value = biz.adminProfile?.address || '';
-        document.getElementById('cfgBio').value = biz.adminProfile?.bio || '';
-
-        // WhatsApp
-        document.getElementById('cfgWaNumber').value = biz.whatsapp?.businessNumber || '';
-        document.getElementById('cfgWaAutoConfirm').checked = biz.whatsapp?.sendConfirmationLink !== false;
-        document.getElementById('cfgWaTemplate').value = biz.whatsapp?.autoConfirmTemplate || 'Your booking for {{service}} on {{date}} at {{time}} is confirmed. Booking ID: {{bookingId}}. Thank you for choosing {{businessName}}!';
-
-        // Services
-        renderServices(biz.services || []);
-        
-        // Staff
-        renderStaff(biz.staff || []);
-        
-        // Working Hours
-        renderWorkingHours(biz.workingHours || {});
-        
-        // Time Off
-        renderTimeOff(biz.timeOff || []);
-        
-        // UPI
-        document.getElementById('cfgUpiEnabled').checked = biz.upi?.enabled || false;
-        toggleUpiFields();
-        document.getElementById('cfgUpiId').value = biz.upi?.upiId || '';
-        document.getElementById('cfgUpiPayee').value = biz.upi?.payeeName || '';
-        document.getElementById('cfgUpiAmount').value = biz.upi?.advanceAmount || 0;
-        document.getElementById('cfgUpiType').value = biz.upi?.advanceType || 'fixed';
-        document.getElementById('cfgUpiPayeeName').value = biz.upi?.payeeName || '';
-        
-        currentConfigBizId = select.value;
-      } catch (e) { console.error('Failed to load business config:', e); }
-    }
-
-    function renderServices(services) {
-      const list = document.getElementById('servicesList');
-      list.innerHTML = (services || []).map((s, i) => 
-        '<div class="service-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Service Name" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
-          '<input type="number" value="' + (s.price || 0) + '" placeholder="Price (₹)" min="0" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<input type="number" value="' + (s.duration || 30) + '" placeholder="Duration (mins)" min="5" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<button type="button" class="remove-btn" onclick="removeService(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function renderStaff(staff) {
-      const list = document.getElementById('staffList');
-      list.innerHTML = (staff || []).map((s, i) => 
-        '<div class="staff-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Staff Name" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)">' +
-          '<input type="text" value="' + (s.role || '') + '" placeholder="Role / Specialty" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="flex: 2;">' +
-          '<select data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="width: 120px;">' +
-            '<option value="active" ' + (s.status === 'active' ? 'selected' : '') + '>Active</option>' +
-            '<option value="inactive" ' + (s.status === 'inactive' ? 'selected' : '') + '>Inactive</option>' +
-          '</select>' +
-          '<button type="button" class="remove-btn" onclick="removeStaff(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function renderWorkingHours(hours) {
-      const grid = document.getElementById('workingHoursGrid');
-      const days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
-      grid.innerHTML = days.map(day => {
-        const h = hours[day] || { open: '10:00', close: '20:00', closed: day === 'sunday' };
-        return '<div style="background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155;">' +
-          '<label style="font-weight: 600; text-transform: capitalize; display: block; margin-bottom: 8px;">' + day + '</label>' +
-          '<label><input type="checkbox" ' + (h.closed ? 'checked' : '') + ' onchange="updateHours(\\'' + day + '\\', this)"> Closed</label>' +
-          '<div style="display: flex; gap: 8px; margin-top: 8px;">' +
-            '<div style="flex: 1;"><label>Open</label><input type="time" value="' + h.open + '" onchange="updateHoursTime(\\'' + day + '\\', \\'open\\', this)"></div>' +
-            '<div style="flex: 1;"><label>Close</label><input type="time" value="' + h.close + '" onchange="updateHoursTime(\\'' + day + '\\', \\'close\\', this)"></div>' +
-          '</div></div>';
-      }).join('');
-    }
-
-    function updateHours(day, checkbox) {
-      if (currentConfigBizId) {
-        // In a real implementation, this would call an API
-      }
-    }
-
-    function updateHoursTime(day, field, input) {
-      // In a real implementation, this would call an API
-    }
-
-    function renderTimeOff(timeOff) {
-      const list = document.getElementById('timeOffList');
-      list.innerHTML = (timeOff || []).map((t, i) => 
-        '<div class="timeoff-row">' +
-          '<strong>' + (t.reason || 'Time Off') + '</strong>: ' + (t.start || '') + ' to ' + (t.end || '') +
-          '<button type="button" class="remove-btn" onclick="removeTimeOff(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addTimeOff() {
-      const start = document.getElementById('newTimeOffStart').value;
-      const end = document.getElementById('newTimeOffEnd').value;
-      const reason = document.getElementById('newTimeOffReason').value.trim();
-      if (!start || !reason) return alert('Enter start date and reason');
-      if (!currentConfigBizId) return alert('Select a business first');
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function removeTimeOff(idx) {
-      if (!confirm('Remove this time off?')) return;
-      if (!currentConfigBizId) return;
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function renderStaff(staff) {
-      const list = document.getElementById('staffList');
-      list.innerHTML = (staff || []).map((s, i) => 
-        '<div class="staff-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Staff Name" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)">' +
-          '<input type="text" value="' + (s.role || '') + '" placeholder="Role / Specialty" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="flex: 2;">' +
-          '<select data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="width: 120px;">' +
-            '<option value="active" ' + (s.status === 'active' ? 'selected' : '') + '>Active</option>' +
-            '<option value="inactive" ' + (s.status === 'inactive' ? 'selected' : '') + '>Inactive</option>' +
-          '</select>' +
-          '<button type="button" class="remove-btn" onclick="removeStaff(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addStaff() {
-      const name = document.getElementById('newStaffName').value.trim();
-      const role = document.getElementById('newStaffRole').value.trim();
-      const status = document.getElementById('newStaffStatus').value;
-      if (!name) return alert('Enter staff name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function updateStaff(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeStaff(idx) {
-      if (!confirm('Remove this staff member?')) return;
-      if (!currentConfigBizId) return;
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function renderTimeOff(timeOff) {
-      const list = document.getElementById('timeOffList');
-      list.innerHTML = (timeOff || []).map((t, i) => 
-        '<div class="timeoff-row">' +
-          '<strong>' + (t.reason || 'Time Off') + '</strong>: ' + (t.start || '') + ' to ' + (t.end || '') +
-          '<button type="button" class="remove-btn" onclick="removeTimeOff(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addTimeOff() {
-      const start = document.getElementById('newTimeOffStart').value;
-      const end = document.getElementById('newTimeOffEnd').value;
-      const reason = document.getElementById('newTimeOffReason').value.trim();
-      if (!start || !reason) return alert('Enter start date and reason');
-      if (!currentConfigBizId) return alert('Select a business first');
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function removeTimeOff(idx) {
-      if (!confirm('Remove this time off?')) return;
-      if (!currentConfigBizId) return;
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function updateService(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeService(idx) {
-      if (!confirm('Remove this service?')) return;
-      if (!currentConfigBizId) return;
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function updateStaff(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeStaff(idx) {
-      if (!confirm('Remove this staff member?')) return;
-      if (!currentConfigBizId) return;
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function addStaff() {
-      const name = document.getElementById('newStaffName').value.trim();
-      const role = document.getElementById('newStaffRole').value.trim();
-      const status = document.getElementById('newStaffStatus').value;
-      if (!name) return alert('Enter staff name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function updateHours(day, checkbox) {
-      // In a real implementation, this would call an API
-    }
-
-    function updateHoursTime(day, field, input) {
-      // In a real implementation, this would call an API
-    }
-
-    function addTimeOff() {
-      const start = document.getElementById('newTimeOffStart').value;
-      const end = document.getElementById('newTimeOffEnd').value;
-      const reason = document.getElementById('newTimeOffReason').value.trim();
-      if (!start || !reason) return alert('Enter start date and reason');
-      if (!currentConfigBizId) return alert('Select a business first');
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function removeTimeOff(idx) {
-      if (!confirm('Remove this time off?')) return;
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function updateService(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeService(idx) {
-      if (!confirm('Remove this service?')) return;
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function updateService(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeService(idx) {
-      if (!confirm('Remove this service?')) return;
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function addStaff() {
-      const name = document.getElementById('newStaffName').value.trim();
-      const role = document.getElementById('newStaffRole').value.trim();
-      const status = document.getElementById('newStaffStatus').value;
-      if (!name) return alert('Enter staff name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function updateStaff(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeStaff(idx) {
-      if (!confirm('Remove this staff member?')) return;
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function updateHours(day, checkbox) {
-      // In a real implementation, this would call an API
-    }
-
-    function updateHoursTime(day, field, input) {
-      // In a real implementation, this would call an API
-    }
-
-    function addTimeOff() {
-      const start = document.getElementById('newTimeOffStart').value;
-      const end = document.getElementById('newTimeOffEnd').value;
-      const reason = document.getElementById('newTimeOffReason').value.trim();
-      if (!start || !reason) return alert('Enter start date and reason');
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function removeTimeOff(idx) {
-      if (!confirm('Remove this time off?')) return;
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    // Config saving
-    function saveBusinessConfig(section) {
-      if (!currentConfigBizId) return alert('Select a business first');
-      const bizId = currentConfigBizId;
-      
-      let updates = {};
-      if (section === 'profile' || section === 'all') {
-        updates.adminProfile = {
-          adminName: document.getElementById('cfgAdminName').value.trim(),
-          businessName: document.getElementById('cfgBusinessName').value.trim(),
-          contactPhone: document.getElementById('cfgContactPhone').value.trim(),
-          contactEmail: document.getElementById('cfgContactEmail').value.trim(),
-          address: document.getElementById('cfgAddress').value.trim(),
-          bio: document.getElementById('cfgBio').value.trim()
-        };
-      }
-      if (section === 'whatsapp' || section === 'all') {
-        updates.whatsapp = {
-          businessNumber: document.getElementById('cfgWaNumber').value.trim(),
-          sendConfirmationLink: document.getElementById('cfgWaAutoConfirm').checked,
-          autoConfirmTemplate: document.getElementById('cfgWaTemplate').value.trim()
-        };
-      }
-      if (section === 'upi' || section === 'all') {
-        updates.upi = {
-          enabled: document.getElementById('cfgUpiEnabled').checked,
-          upiId: document.getElementById('cfgUpiId').value.trim(),
-          payeeName: document.getElementById('cfgUpiPayee').value.trim(),
-          advanceAmount: parseFloat(document.getElementById('cfgUpiAmount').value) || 0,
-          advanceType: document.getElementById('cfgUpiType').value,
-          payeeName: document.getElementById('cfgUpiPayeeName').value.trim()
-        };
-      }
-      if (section === 'services' || section === 'all') {
-        // Services are saved individually via add/remove
-      }
-      if (section === 'staff' || section === 'all') {
-        // Staff saved individually
-      }
-      if (section === 'hours' || section === 'all') {
-        // Hours saved individually
-      }
-      if (section === 'timeoff' || section === 'all') {
-        // Time off saved individually
-      }
-
-      const payload = { ...updates };
-      fetch('/api/business/' + currentConfigBizId + '/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      })
-      .then(r => r.json())
-      .then(d => {
-        if (d.success) showConfigStatus('Saved successfully!');
-        else alert('Error: ' + d.error);
-      })
-      .catch(e => alert('Error: ' + e.message));
-    }
-
-    function saveAllBusinessConfig() {
-      saveBusinessConfig('all');
-    }
-
-    function showConfigStatus(msg) {
-      const el = document.getElementById('configStatus');
-      el.textContent = msg;
-      setTimeout(() => el.textContent = '', 2000);
-    }
-
-    function toggleUpiFields() {
-      const enabled = document.getElementById('cfgUpiEnabled').checked;
-      document.getElementById('upiFields').style.display = enabled ? 'block' : 'none';
-    }
-
-    function generateTestUpiLink() {
-      const upiId = document.getElementById('cfgUpiId').value;
-      const payee = document.getElementById('cfgUpiPayee').value;
-      const amount = document.getElementById('testUpiAmount').value;
-      const note = document.getElementById('testUpiNote').value;
-      if (!upiId) return alert('Enter UPI ID first');
-      const link = 'upi://pay?pa=' + encodeURIComponent(upiId) + '&pn=' + encodeURIComponent(payee) + '&am=' + amount + '&cu=INR&tn=' + encodeURIComponent(note);
-      document.getElementById('upiLinkDisplay').textContent = link;
-      document.getElementById('testUpiResult').style.display = 'block';
-      document.getElementById('upiLinkAnchor').href = link;
-      document.getElementById('upiLinkAnchor').style.display = 'inline-block';
-    }
-
-    function copyUpiLink() {
-      const link = document.getElementById('upiLinkDisplay').textContent;
-      navigator.clipboard.writeText(link).then(() => alert('UPI Link copied!'));
-    }
-
-    function toggleUpiFields() {
-      const enabled = document.getElementById('cfgUpiEnabled').checked;
-      document.getElementById('upiFields').style.display = enabled ? 'block' : 'none';
-    }
-
-    function showUpiPayment(bookingId) {
-      const record = window.__lastRecords?.find(r => r.id === bookingId);
-      if (!record) return alert('Booking not found');
-      const db = JSON.parse(localStorage.getItem('database') || '{}');
-      const biz = db.businesses?.[record.businessId];
-      if (!biz?.upi?.enabled) return alert('UPI not configured for this business');
-      const upiId = biz.upi.upiId;
-      const payee = biz.upi.payeeName;
-      const amount = biz.upi.advanceType === 'percentage' 
-        ? (biz.upi.advanceAmount / 100) * (record.price || 0)
-        : biz.upi.advanceAmount;
-      const link = 'upi://pay?pa=' + encodeURIComponent(upiId) + '&pn=' + encodeURIComponent(payee) + '&am=' + amount + '&cu=INR&tn=' + encodeURIComponent('Advance for booking ' + bookingId);
-      window.open(link, '_blank');
-    }
-
-    function verifyAdvancePayment(bookingId) {
-      const utr = prompt('Enter UTR Reference Number:');
-      if (!utr) return;
-      fetch('/api/booking/' + bookingId + '/upi/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ utrReference: utr })
-      }).then(r => r.json()).then(d => {
-        if (d.success) {
-          alert('Payment verified! Booking confirmed.');
-          loadBusinessConfig();
-        } else alert('Error: ' + d.error);
-      });
-    }
-
-    function openWhatsApp(phone, id, biz, type, details) {
-      const clean = phone.replace(/\\D/g, '');
-      const msg = encodeURIComponent('Booking ' + id + ' at ' + biz + ': ' + type + ' - ' + details);
-      window.open('https://wa.me/' + clean + '?text=' + msg, '_blank');
-    }
-
-    async function loadBusinessConfig() {
-      const select = document.getElementById('configBizSelect');
-      const bizId = select.value;
-      if (!bizId) return;
-      try {
-        const res = await fetch('/api/business/' + bizId + '/config');
-        const biz = await res.json();
-        
-        // Profile tab
-        document.getElementById('cfgAdminName').value = biz.adminProfile?.adminName || '';
-        document.getElementById('cfgBusinessName').value = biz.adminProfile?.businessName || biz.name || '';
-        document.getElementById('cfgContactPhone').value = biz.adminProfile?.contactPhone || '';
-        document.getElementById('cfgContactEmail').value = biz.adminProfile?.contactEmail || '';
-        document.getElementById('cfgAddress').value = biz.adminProfile?.address || '';
-        document.getElementById('cfgBio').value = biz.adminProfile?.bio || '';
-
-        // WhatsApp
-        document.getElementById('cfgWaNumber').value = biz.whatsapp?.businessNumber || '';
-        document.getElementById('cfgWaAutoConfirm').checked = biz.whatsapp?.sendConfirmationLink !== false;
-        document.getElementById('cfgWaTemplate').value = biz.whatsapp?.autoConfirmTemplate || 'Your booking for {{service}} on {{date}} at {{time}} is confirmed. Booking ID: {{bookingId}}. Thank you for choosing {{businessName}}!';
-
-        // Services
-        renderServices(biz.services || []);
-        
-        // Staff
-        renderStaff(biz.staff || []);
-        
-        // Working Hours
-        renderWorkingHours(biz.workingHours || {});
-        
-        // Time Off
-        renderTimeOff(biz.timeOff || []);
-        
-        // UPI
-        document.getElementById('cfgUpiEnabled').checked = biz.upi?.enabled || false;
-        toggleUpiFields();
-        document.getElementById('cfgUpiId').value = biz.upi?.upiId || '';
-        document.getElementById('cfgUpiPayee').value = biz.upi?.payeeName || '';
-        document.getElementById('cfgUpiAmount').value = biz.upi?.advanceAmount || 0;
-        document.getElementById('cfgUpiType').value = biz.upi?.advanceType || 'fixed';
-        document.getElementById('cfgUpiPayeeName').value = biz.upi?.payeeName || '';
-        
-        currentConfigBizId = bizId;
-      } catch (e) { console.error('Failed to load business config:', e); }
-    }
-
-    function renderServices(services) {
-      const list = document.getElementById('servicesList');
-      list.innerHTML = (services || []).map((s, i) => 
-        '<div class="service-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Service Name" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
-          '<input type="number" value="' + (s.price || 0) + '" placeholder="Price (₹)" min="0" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<input type="number" value="' + (s.duration || 30) + '" placeholder="Duration (mins)" min="5" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<button type="button" class="remove-btn" onclick="removeService(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function renderStaff(staff) {
-      const list = document.getElementById('staffList');
-      list.innerHTML = (staff || []).map((s, i) => 
-        '<div class="staff-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Staff Name" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)">' +
-          '<input type="text" value="' + (s.role || '') + '" placeholder="Role / Specialty" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="flex: 2;">' +
-          '<select data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="width: 120px;">' +
-            '<option value="active" ' + (s.status === 'active' ? 'selected' : '') + '>Active</option>' +
-            '<option value="inactive" ' + (s.status === 'inactive' ? 'selected' : '') + '>Inactive</option>' +
-          '</select>' +
-          '<button type="button" class="remove-btn" onclick="removeStaff(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function renderStaff(staff) {
-      const list = document.getElementById('staffList');
-      list.innerHTML = (staff || []).map((s, i) => 
-        '<div class="staff-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Staff Name" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)">' +
-          '<input type="text" value="' + (s.role || '') + '" placeholder="Role / Specialty" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="flex: 2;">' +
-          '<select data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="width: 120px;">' +
-            '<option value="active" ' + (s.status === 'active' ? 'selected' : '') + '>Active</option>' +
-            '<option value="inactive" ' + (s.status === 'inactive' ? 'selected' : '') + '>Inactive</option>' +
-          '</select>' +
-          '<button type="button" class="remove-btn" onclick="removeStaff(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function renderWorkingHours(hours) {
-      const grid = document.getElementById('workingHoursGrid');
-      const days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
-      grid.innerHTML = days.map(day => {
-        const h = hours[day] || { open: '10:00', close: '20:00', closed: day === 'sunday' };
-        return '<div style="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:12px;">' +
-          '<label style="font-weight:600;text-transform:capitalize;display:block;margin-bottom:8px;">' + day + '</label>' +
-          '<label><input type="checkbox" ' + (h.closed ? 'checked' : '') + ' onchange="updateHours(\\'' + day + '\\', this)"> Closed</label>' +
-          '<div style="display:flex;gap:8px;margin-top:8px;">' +
-            '<div style="flex:1"><label>Open</label><input type="time" value="' + h.open + '" onchange="updateHoursTime(\\'' + day + '\\',\\'open\\',this)"></div>' +
-            '<div style="flex:1"><label>Close</label><input type="time" value="' + h.close + '" onchange="updateHoursTime(\\'' + day + '\\',\\'close\\',this)"></div>' +
-          '</div></div>';
-      }).join('');
-    }
-
-    function updateHours(day, checkbox) {
-      if (currentConfigBizId) {
-        // In a real implementation, this would call an API
-      }
-    }
-
-    function updateHoursTime(day, field, input) {
-      if (currentConfigBizId) {
-        // In a real implementation, this would call an API
-      }
-    }
-
-    function renderTimeOff(timeOff) {
-      let list = document.getElementById('timeOffList');
-      list.innerHTML = timeOff.map((t, i) => 
-        '<div class="timeoff-row">' +
-          '<strong>' + (t.reason || 'Time Off') + '</strong>: ' + (t.start || '') + ' to ' + (t.end || '') +
-          '<button type="button" class="remove-btn" onclick="removeTimeOff(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addTimeOff() {
-      const start = document.getElementById('newTimeOffStart').value;
-      const end = document.getElementById('newTimeOffEnd').value;
-      const reason = document.getElementById('newTimeOffReason').value.trim();
-      if (!start || !reason) return alert('Enter start date and reason');
-      if (!currentConfigBizId) return alert('Select a business first');
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function removeTimeOff(idx) {
-      if (!confirm('Remove this time off?')) return;
-      if (!currentConfigBizId) return;
-      // In a real implementation, this would call an API
-      loadBusinessConfig();
-    }
-
-    function addTimeOff() {
-      const start = document.getElementById('newTimeOffStart').value;
-      const end = document.getElementById('newTimeOffEnd').value;
-      const reason = document.getElementById('newTimeOffReason').value.trim();
-      if (!start || !reason) return alert('Enter start date and reason');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function removeTimeOff(idx) {
-      if (!confirm('Remove this time off?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function renderStaff(staff) {
-      const list = document.getElementById('staffList');
-      list.innerHTML = (staff || []).map((s, i) => 
-        '<div class="staff-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Staff Name" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)">' +
-          '<input type="text" value="' + (s.role || '') + '" placeholder="Role / Specialty" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="flex: 2;">' +
-          '<select data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="width: 120px;">' +
-            '<option value="active" ' + (s.status === 'active' ? 'selected' : '') + '>Active</option>' +
-            '<option value="inactive" ' + (s.status === 'inactive' ? 'selected' : '') + '>Inactive</option>' +
-          '</select>' +
-          '<button type="button" class="remove-btn" onclick="removeStaff(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addStaff() {
-      const name = document.getElementById('newStaffName').value.trim();
-      const role = document.getElementById('newStaffRole').value.trim();
-      const status = document.getElementById('newStaffStatus').value;
-      if (!name) return alert('Enter staff name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function updateStaff(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeStaff(idx) {
-      if (!confirm('Remove this staff member?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function updateHours(day, checkbox) {
-      // In a real implementation, this would call an API
-    }
-
-    function updateHoursTime(day, field, input) {
-      // In a real implementation, this would call an API
-    }
-
-    function addTimeOff() {
-      const start = document.getElementById('newTimeOffStart').value;
-      const end = document.getElementById('newTimeOffEnd').value;
-      const reason = document.getElementById('newTimeOffReason').value.trim();
-      if (!start || !reason) return alert('Enter start date and reason');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function removeTimeOff(idx) {
-      if (!confirm('Remove this time off?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function renderStaff(staff) {
-      const list = document.getElementById('staffList');
-      list.innerHTML = (staff || []).map((s, i) => 
-        '<div class="staff-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Staff Name" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)">' +
-          '<input type="text" value="' + (s.role || '') + '" placeholder="Role / Specialty" data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="flex: 2;">' +
-          '<select data-idx="' + i + '" onchange="updateStaff(' + i + ', this)" style="width: 120px;">' +
-            '<option value="active" ' + (s.status === 'active' ? 'selected' : '') + '>Active</option>' +
-            '<option value="inactive" ' + (s.status === 'inactive' ? 'selected' : '') + '>Inactive</option>' +
-          '</select>' +
-          '<button type="button" class="remove-btn" onclick="removeStaff(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addStaff() {
-      const name = document.getElementById('newStaffName').value.trim();
-      const role = document.getElementById('newStaffRole').value.trim();
-      const status = document.getElementById('newStaffStatus').value;
-      if (!name) return alert('Enter staff name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function updateStaff(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeStaff(idx) {
-      if (!confirm('Remove this staff member?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function updateHours(day, checkbox) {
-      // In a real implementation, this would call an API
-    }
-
-    function updateHoursTime(day, field, input) {
-      // In a real implementation, this would call an API
-    }
-
-    function addTimeOff() {
-      const start = document.getElementById('newTimeOffStart').value;
-      const end = document.getElementById('newTimeOffEnd').value;
-      const reason = document.getElementById('newTimeOffReason').value.trim();
-      if (!start || !reason) return alert('Enter start date and reason');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function removeTimeOff(idx) {
-      if (!confirm('Remove this time off?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function renderTimeOff(timeOff) {
-      let list = document.getElementById('timeOffList');
-      list.innerHTML = timeOff.map((t, i) => 
-        '<div class="timeoff-row">' +
-          '<strong>' + (t.reason || 'Time Off') + '</strong>: ' + (t.start || '') + ' to ' + (t.end || '') +
-          '<button type="button" class="remove-btn" onclick="removeTimeOff(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addTimeOff() {
-      const start = document.getElementById('newTimeOffStart').value;
-      const end = document.getElementById('newTimeOffEnd').value;
-      const reason = document.getElementById('newTimeOffReason').value.trim();
-      if (!start || !reason) return alert('Enter start date and reason');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function removeTimeOff(idx) {
-      if (!confirm('Remove this time off?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function renderServices(services) {
-      let list = document.getElementById('servicesList');
-      list.innerHTML = services.map((s, i) => 
-        '<div class="service-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Service Name" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
-          '<input type="number" value="' + (s.price || 0) + '" placeholder="Price (₹)" min="0" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<input type="number" value="' + (s.duration || 30) + '" placeholder="Duration (mins)" min="5" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<button type="button" class="remove-btn" onclick="removeService(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function updateService(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeService(idx) {
-      if (!confirm('Remove this service?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function updateService(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeService(idx) {
-      if (!confirm('Remove this service?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function renderServices(services) {
-      let list = document.getElementById('servicesList');
-      list.innerHTML = services.map((s, i) => 
-        '<div class="service-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Service Name" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
-          '<input type="number" value="' + (s.price || 0) + '" placeholder="Price (₹)" min="0" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<input type="number" value="' + (s.duration || 30) + '" placeholder="Duration (mins)" min="5" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<button type="button" class="remove-btn" onclick="removeService(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function updateService(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeService(idx) {
-      if (!confirm('Remove this service?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function renderServices(services) {
-      let list = document.getElementById('servicesList');
-      list.innerHTML = services.map((s, i) => 
-        '<div class="service-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Service Name" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
-          '<input type="number" value="' + (s.price || 0) + '" placeholder="Price (₹)" min="0" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<input type="number" value="' + (s.duration || 30) + '" placeholder="Duration (mins)" min="5" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<button type="button" class="remove-btn" onclick="removeService(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function updateService(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeService(idx) {
-      if (!confirm('Remove this service?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function renderServices(services) {
-      let list = document.getElementById('servicesList');
-      list.innerHTML = services.map((s, i) => 
-        '<div class="service-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Service Name" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
-          '<input type="number" value="' + (s.price || 0) + '" placeholder="Price (₹)" min="0" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<input type="number" value="' + (s.duration || 30) + '" placeholder="Duration (mins)" min="5" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<button type="button" class="remove-btn" onclick="removeService(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function updateService(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeService(idx) {
-      if (!confirm('Remove this service?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function renderServices(services) {
-      let list = document.getElementById('servicesList');
-      list.innerHTML = services.map((s, i) => 
-        '<div class="service-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Service Name" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
-          '<input type="number" value="' + (s.price || 0) + '" placeholder="Price (₹)" min="0" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<input type="number" value="' + (s.duration || 30) + '" placeholder="Duration (mins)" min="5" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<button type="button" class="remove-btn" onclick="removeService(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function updateService(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeService(idx) {
-      if (!confirm('Remove this service?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function renderServices(services) {
-      let list = document.getElementById('servicesList');
-      list.innerHTML = services.map((s, i) => 
-        '<div class="service-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Service Name" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
-          '<input type="number" value="' + (s.price || 0) + '" placeholder="Price (₹)" min="0" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<input type="number" value="' + (s.duration || 30) + '" placeholder="Duration (mins)" min="5" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<button type="button" class="remove-btn" onclick="removeService(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function updateService(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeService(idx) {
-      if (!confirm('Remove this service?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function renderServices(services) {
-      let list = document.getElementById('servicesList');
-      list.innerHTML = services.map((s, i) => 
-        '<div class="service-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Service Name" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
-          '<input type="number" value="' + (s.price || 0) + '" placeholder="Price (₹)" min="0" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<input type="number" value="' + (s.duration || 30) + '" placeholder="Duration (mins)" min="5" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<button type="button" class="remove-btn" onclick="removeService(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function updateService(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeService(idx) {
-      if (!confirm('Remove this service?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-
-    function renderServices(services) {
-      let list = document.getElementById('servicesList');
-      list.innerHTML = services.map((s, i) => 
-        '<div class="service-row">' +
-          '<input type="text" value="' + (s.name || '') + '" placeholder="Service Name" data-idx="' + i + '" onchange="updateService(' + i + ', this)">' +
-          '<input type="number" value="' + (s.price || 0) + '" placeholder="Price (₹)" min="0" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<input type="number" value="' + (s.duration || 30) + '" placeholder="Duration (mins)" min="5" data-idx="' + i + '" onchange="updateService(' + i + ', this)" style="width: 100px;">' +
-          '<button type="button" class="remove-btn" onclick="removeService(' + i + ')">Remove</button>' +
-        '</div>'
-      ).join('');
-    }
-
-    function addService() {
-      const name = document.getElementById('newServiceName').value.trim();
-      const price = parseFloat(document.getElementById('newServicePrice').value) || 0;
-      const duration = parseInt(document.getElementById('newServiceDuration').value) || 30;
-      if (!name) return alert('Enter service name');
-      if (!currentConfigBizId) return alert('Select a business first');
-      loadBusinessConfig();
-    }
-
-    function updateService(idx, el) {
-      // In a real implementation, this would call an API
-    }
-
-    function removeService(idx) {
-      if (!confirm('Remove this service?')) return;
-      if (!currentConfigBizId) return;
-      loadBusinessConfig();
-    }
-  </script>
+</script>
 </body>
 </html>`;
 }
