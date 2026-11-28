@@ -1152,7 +1152,7 @@ function generateDashboard(user) {
   </div>
 
   <script>
-    let history = [];
+    let chatHistory = [];
     let allBusinesses = {};
     let currentBookingFilter = 'all';
     let currentConfigBizId = null;
@@ -1206,10 +1206,10 @@ function generateDashboard(user) {
       } catch (e) { console.error('stats load failed', e); }
     }
 
-    let history = [];
     let allBusinesses = {};
     let currentBookingFilter = 'all';
     let currentConfigBizId = null;
+    let chatHistory = [];
 
     function populateDropdown(businesses, selectId) {
       allBusinesses = businesses;
@@ -1241,7 +1241,7 @@ function generateDashboard(user) {
     }
 
     function resetChat() {
-      history = [];
+      chatHistory = [];
       const bizId = document.getElementById('bizSelect').value;
       const bName = allBusinesses[bizId] ? allBusinesses[bizId].name : 'AI Assistant';
       document.getElementById('chatBox').innerHTML = '<div class="msg bot">Welcome! <b>' + bName + '</b> How can I help you today?</div>';
@@ -1284,14 +1284,14 @@ function generateDashboard(user) {
         const res = await fetch('/api/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ businessId: bizId, message: text, history })
+          body: JSON.stringify({ businessId: bizId, message: text, chatHistory })
         });
         const data = await res.json();
 
         if (data.reply) {
           chatBox.innerHTML += '<div class="msg bot">' + data.reply.replace(/\\n/g, '<br>') + '</div>';
-          history.push({ role: 'user', parts: [{ text }] });
-          history.push({ role: 'model', parts: [{ text: data.reply }] });
+          chatHistory.push({ role: 'user', parts: [{ text }] });
+          chatHistory.push({ role: 'model', parts: [{ text: data.reply }] });
         } else if (data.error) {
           chatBox.innerHTML += '<div class="msg err">Error: ' + data.error + '</div>';
         }
