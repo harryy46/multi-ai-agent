@@ -563,13 +563,13 @@ function generateDashboard(user) {
     /* Logo */
     .logo {
       display: flex; align-items: center; gap: 10px;
-      font-size: 20px; font-weight: 700; color: var(--dark-blue);
+      font-size: 20px; font-weight: 700; color: #F0FDF4 !important;
       text-decoration: none; cursor: pointer;
       padding: 6px 12px; border-radius: var(--radius-md);
       transition: all var(--transition-fast);
       white-space: nowrap;
     }
-    .logo:hover { color: var(--dark-blue-hover); background: rgba(11,30,71,0.04); }
+    .logo:hover { color: #F0FDF4 !important; background: rgba(255,255,255,0.08); }
     .logo:active { transform: scale(0.98); }
     .logo svg { width: 28px; height: 28px; flex-shrink: 0; }
 
@@ -723,8 +723,8 @@ function generateDashboard(user) {
     .recent-section { background: var(--dark-green-card); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
     .section-header { display: flex; justify-content: space-between; align-items: center; padding: 20px 24px; border-bottom: 1px solid var(--border); }
     .section-title { font-size: 16px; font-weight: 700; color: var(--text-primary); }
-    .section-link { font-size: 13px; font-weight: 600; color: var(--dark-blue); text-decoration: none; display: flex; align-items: center; gap: 4px; transition: color var(--transition-fast); }
-    .section-link:hover { color: var(--dark-blue-hover); }
+    .section-link { font-size: 13px; font-weight: 600; color: #34D399 !important; text-decoration: none; display: flex; align-items: center; gap: 4px; transition: color var(--transition-fast); }
+    .section-link:hover { color: #34D399 !important; }
     .section-link:active { transform: scale(0.98); }
     .bookings-list { max-height: 360px; overflow-y: auto; }
     .booking-row { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 16px; align-items: center; padding: 16px 24px; border-bottom: 1px solid var(--border); transition: background var(--transition-fast); }
