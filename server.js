@@ -330,11 +330,20 @@ app.post('/api/auth/logout', (req, res) => {
 });
 
 app.get('/api/auth/me', optionalAuth, (req, res) => {
-  if (req.user) {
-    const user = findUserById(req.user.userId);
-    if (user) return res.json({ authenticated: true, user: { id: user.id, email: user.email, businessName: user.businessName, plan: user.plan, planStatus: user.planStatus, planExpiresAt: user.planExpiresAt, referralCode: user.referralCode, referralCount: user.referralCount, freeMonthsEarned: user.freeMonthsEarned } });
-  }
-  res.json({ authenticated: false });
+  if (!req.user) return res.json({ authenticated: false });
+  const db = loadDB();
+  const user = db.users.find(u => u.id === req.user.userId);
+  if (!user) return res.json({ authenticated: false });
+  let updated = false;
+  if (!user.plan) { user.plan = 'trial'; updated = true; }
+  if (!user.planStatus) { user.planStatus = 'active'; updated = true; }
+  if (!user.planExpiresAt) { user.planExpiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(); updated = true; }
+  if (!user.referralCode) { user.referralCode = generateReferralCode(); updated = true; }
+  if (user.referralCount === undefined) { user.referralCount = 0; updated = true; }
+  if (user.freeMonthsEarned === undefined) { user.freeMonthsEarned = 0; updated = true; }
+  if (!user.paymentRequests) { user.paymentRequests = []; updated = true; }
+  if (updated) saveDB(db);
+  return res.json({ authenticated: true, user: { id: user.id, email: user.email, businessName: user.businessName, plan: user.plan, planStatus: user.planStatus, planExpiresAt: user.planExpiresAt, referralCode: user.referralCode, referralCount: user.referralCount, freeMonthsEarned: user.freeMonthsEarned } });
 });
 
 // Referral validation (public)
@@ -627,9 +636,9 @@ function generateDashboard(user) {
     /* 3-Dot Menu Button */
     .menu-btn {
       width: 40px; height: 40px;
-      display: flex; align-items: center; justify-content: center;
+      display: inline-flex; align-items: center; justify-content: center;
       background: transparent; border: none; border-radius: var(--radius-md);
-      color: var(--text-secondary); cursor: pointer;
+      color: #F0FDF4 !important; cursor: pointer;
       transition: all var(--transition-fast);
       font-size: 20px; line-height: 1;
       position: relative; overflow: hidden;
