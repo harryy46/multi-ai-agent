@@ -2251,7 +2251,7 @@ function generateLoginPage() {
     body { font-family: system-ui, -apple-system, sans-serif; background: #06211A; color: #F0FDF4; margin: 0; padding: 16px; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
     .login-container { width: 100%; max-width: 420px; background: #0B2E24; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 20px; padding: 32px; box-shadow: 0 4px 24px rgba(0, 0, 0, 0.3); }
     .login-header { text-align: center; margin-bottom: 28px; }
-    .login-header .logo { display: inline-flex; align-items: center; gap: 10px; font-size: 28px; font-weight: 800; background: linear-gradient(135deg, #0B1E47, #163375); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; margin-bottom: 8px; }
+    .login-header .logo { display: inline-flex; align-items: center; gap: 10px; font-size: 28px; font-weight: 800; color: #F0FDF4 !important; margin-bottom: 8px; }
     .login-header .logo svg { width: 36px; height: 36px; flex-shrink: 0; }
     .login-header .subtitle { color: #94B8AD; font-size: 14px; }
     .tabs { display: flex; gap: 8px; margin-bottom: 24px; background: rgba(255, 255, 255, 0.05); padding: 4px; border-radius: 10px; }
