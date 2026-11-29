@@ -318,8 +318,19 @@ app.post('/api/auth/login', async (req, res) => {
     const valid = await bcrypt.compare(password, user.password);
     if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
 
+    // Ensure user has default subscription fields
+    let updated = false;
+    if (!user.plan) { user.plan = 'trial'; updated = true; }
+    if (!user.planStatus) { user.planStatus = 'active'; updated = true; }
+    if (!user.planExpiresAt) { user.planExpiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(); updated = true; }
+    if (!user.referralCode) { user.referralCode = generateReferralCode(); updated = true; }
+    if (user.referralCount === undefined) { user.referralCount = 0; updated = true; }
+    if (user.freeMonthsEarned === undefined) { user.freeMonthsEarned = 0; updated = true; }
+    if (!user.paymentRequests) { user.paymentRequests = []; updated = true; }
+    if (updated) saveDB(loadDB());
+
     const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
-    res.cookie('token', token, cookieOptions).json({ success: true, user: { id: user.id, email: user.email, businessName: user.businessName } });
+    res.cookie('token', token, cookieOptions).json({ success: true, user: { id: user.id, email: user.email, businessName: user.businessName, plan: user.plan, planStatus: user.planStatus, planExpiresAt: user.planExpiresAt, referralCode: user.referralCode, referralCount: user.referralCount, freeMonthsEarned: user.freeMonthsEarned } });
   } catch (e) {
     res.status(500).json({ error: 'Login failed' });
   }
