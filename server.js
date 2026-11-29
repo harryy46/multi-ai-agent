@@ -1825,9 +1825,16 @@ function generateDashboard(user) {
           if (authData.authenticated && authData.user) {
             updatePlanPills(authData.user);
             loadReferralInfo(authData.user);
+          } else {
+            // Not authenticated - set fallback text
+            document.getElementById('overviewPlanText').textContent = 'Guest / Demo';
+            document.getElementById('planBadgeText').textContent = 'Guest';
           }
         } catch (e) {
           console.error('Failed to load plan info:', e);
+          // Set fallback text on error
+          document.getElementById('overviewPlanText').textContent = 'Plan unavailable';
+          document.getElementById('planBadgeText').textContent = 'Error';
         }
       } catch (e) {
         console.error('Init failed:', e);
@@ -2502,13 +2509,21 @@ function generateDashboard(user) {
       try {
         const res = await fetch('/api/auth/me');
         const data = await res.json();
-        if (!data.authenticated || !data.user) return;
+        if (!data.authenticated || !data.user) {
+          // Not authenticated - set fallback text
+          document.getElementById('overviewPlanText').textContent = 'Guest / Demo';
+          document.getElementById('planBadgeText').textContent = 'Guest';
+          return;
+        }
 
         const user = data.user;
         updatePlanPills(user);
         loadReferralInfo(user);
       } catch (e) {
         console.error('Failed to load plans:', e);
+        // Set fallback text on error
+        document.getElementById('overviewPlanText').textContent = 'Plan unavailable';
+        document.getElementById('planBadgeText').textContent = 'Error';
       }
     }
 
