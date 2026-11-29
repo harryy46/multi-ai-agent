@@ -18,6 +18,7 @@ app.set('trust proxy', 1);
 // JWT Configuration
 const JWT_SECRET = process.env.JWT_SECRET || 'your-super-secret-jwt-key-change-in-production-min-32-chars';
 const JWT_EXPIRES_IN = '7d';
+const OWNER_UPI_ID = process.env.OWNER_UPI_ID || 'smartbooking@upi';
 
 const cookieOptions = {
   httpOnly: true,
@@ -207,9 +208,30 @@ function findUserById(id) {
   return db.users.find(u => u.id === id);
 }
 
+function generateReferralCode() {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let code = 'SMART';
+  for (let i = 0; i < 4; i++) {
+    code += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return code;
+}
+
 function createUser(userData) {
   const db = loadDB();
-  const newUser = { id: 'usr_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9), ...userData };
+  const trialExpiresAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000); // 14 days trial
+  const newUser = {
+    id: 'usr_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9),
+    ...userData,
+    plan: 'trial',
+    planStatus: 'active',
+    planExpiresAt: trialExpiresAt.toISOString(),
+    referralCode: generateReferralCode(),
+    referredBy: userData.referredBy || null,
+    referralCount: 0,
+    freeMonthsEarned: 0,
+    paymentRequests: []
+  };
   db.users.push(newUser);
   saveDB(db);
   return newUser;
@@ -247,7 +269,7 @@ app.get('/api/health', (req, res) => res.json({ status: 'ok', timestamp: Date.no
 // Auth routes
 app.post('/api/auth/signup', async (req, res) => {
   try {
-    const { businessName, email, password } = req.body;
+    const { businessName, email, password, referralCode } = req.body;
     if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
     if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
 
@@ -255,10 +277,31 @@ app.post('/api/auth/signup', async (req, res) => {
     if (existing) return res.status(400).json({ error: 'Email already registered' });
 
     const hashed = await bcrypt.hash(password, 10);
-    const user = createUser({ businessName: businessName || '', email, password: hashed });
+    const user = createUser({ businessName: businessName || '', email, password: hashed, referredBy: referralCode || null });
+
+    // If referral code was provided, give both users +30 days
+    if (referralCode) {
+      const db = loadDB();
+      const referrer = db.users.find(u => u.referralCode === referralCode.toUpperCase());
+      if (referrer) {
+        // Add 30 days to referrer
+        const referrerExpires = new Date(referrer.planExpiresAt || Date.now());
+        referrerExpires.setDate(referrerExpires.getDate() + 30);
+        referrer.planExpiresAt = referrerExpires.toISOString();
+        referrer.referralCount = (referrer.referralCount || 0) + 1;
+        referrer.freeMonthsEarned = (referrer.freeMonthsEarned || 0) + 1;
+
+        // Add 30 days to new user (on top of 14-day trial = 44 days total)
+        const userExpires = new Date(user.planExpiresAt);
+        userExpires.setDate(userExpires.getDate() + 30);
+        user.planExpiresAt = userExpires.toISOString();
+
+        saveDB(db);
+      }
+    }
 
     const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
-    res.cookie('token', token, cookieOptions).json({ success: true, user: { id: user.id, email: user.email, businessName: user.businessName } });
+    res.cookie('token', token, cookieOptions).json({ success: true, user: { id: user.id, email: user.email, businessName: user.businessName, plan: user.plan, planExpiresAt: user.planExpiresAt, referralCode: user.referralCode } });
   } catch (e) {
     res.status(500).json({ error: 'Signup failed' });
   }
@@ -289,9 +332,52 @@ app.post('/api/auth/logout', (req, res) => {
 app.get('/api/auth/me', optionalAuth, (req, res) => {
   if (req.user) {
     const user = findUserById(req.user.userId);
-    if (user) return res.json({ authenticated: true, user: { id: user.id, email: user.email, businessName: user.businessName } });
+    if (user) return res.json({ authenticated: true, user: { id: user.id, email: user.email, businessName: user.businessName, plan: user.plan, planStatus: user.planStatus, planExpiresAt: user.planExpiresAt, referralCode: user.referralCode, referralCount: user.referralCount, freeMonthsEarned: user.freeMonthsEarned } });
   }
   res.json({ authenticated: false });
+});
+
+// Referral validation (public)
+app.get('/api/referral/validate/:code', async (req, res) => {
+  try {
+    const code = req.params.code.toUpperCase();
+    const db = loadDB();
+    const referrer = db.users.find(u => u.referralCode === code);
+    if (!referrer) return res.status(404).json({ valid: false, error: 'Invalid referral code' });
+    res.json({ valid: true, referrerName: referrer.businessName || 'a business' });
+  } catch (e) {
+    res.status(500).json({ valid: false, error: 'Validation failed' });
+  }
+});
+
+// Subscription upgrade
+app.post('/api/subscription/upgrade', optionalAuth, async (req, res) => {
+  try {
+    if (!req.user) return res.status(401).json({ error: 'Not authenticated' });
+    const { plan, utr } = req.body;
+    if (!plan || !['starter', 'pro'].includes(plan)) return res.status(400).json({ error: 'Invalid plan' });
+    if (!utr) return res.status(400).json({ error: 'UTR is required' });
+
+    const db = loadDB();
+    const user = db.users.find(u => u.id === req.user.userId);
+    if (!user) return res.status(404).json({ error: 'User not found' });
+
+    const amount = plan === 'pro' ? 799 : 499;
+    const paymentRequest = {
+      plan,
+      amount,
+      utr,
+      status: 'pending',
+      createdAt: new Date().toISOString()
+    };
+    user.paymentRequests = user.paymentRequests || [];
+    user.paymentRequests.push(paymentRequest);
+    saveDB(db);
+
+    res.json({ success: true, message: 'Payment request submitted for verification. Your plan will be activated once verified.', paymentRequest });
+  } catch (e) {
+    res.status(500).json({ error: 'Upgrade failed' });
+  }
 });
 
 // Business routes
@@ -977,6 +1063,13 @@ function generateDashboard(user) {
           </svg>
           + Add Business
         </button>
+        <button type="button" class="drawer-item" data-section="plans">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="16" rx="2"/>
+            <path d="M6 8h12M6 12h12M6 16h8"/>
+          </svg>
+          Plans & Referral
+        </button>
       </nav>
     </aside>
 
@@ -985,6 +1078,20 @@ function generateDashboard(user) {
       <!-- Overview & Stats Section (Default) -->
       <section class="section active" id="section-overview" aria-labelledby="overview-title">
         <div class="overview-grid">
+          <!-- Current Plan Pill -->
+          <div style="grid-column: 1 / -1; margin-bottom: 16px;">
+            <button type="button" id="overviewPlanPill" onclick="switchSection('plans')" style="display: inline-flex; align-items: center; gap: 10px; padding: 10px 16px; background: var(--dark-green-elevated); border: 1px solid var(--border); border-radius: var(--radius-lg); color: var(--text-primary); font-size: 13px; font-weight: 600; cursor: pointer; transition: all var(--transition-fast); text-decoration: none; white-space: nowrap;">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--dark-blue);">
+                <rect x="2" y="4" width="20" height="16" rx="2"/>
+                <path d="M6 8h12M6 12h12M6 16h8"/>
+              </svg>
+              <span id="overviewPlanText">Loading plan...</span>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color: var(--text-muted); margin-left: 4px;">
+                <line x1="5" y1="12" x2="19" y2="12"/>
+                <polyline points="12 5 19 12 12 19"/>
+              </svg>
+            </button>
+          </div>
           <!-- Revenue Hero Card -->
           <article class="revenue-hero" aria-label="Revenue overview">
             <div class="revenue-header">
@@ -1509,10 +1616,156 @@ function generateDashboard(user) {
           <p id="adminMsg" style="font-size: 13px; color: #10B981; margin-top: 16px; text-align: center; min-height: 20px;"></p>
         </div>
       </section>
+
+      <!-- Plans & Referral Section -->
+      <section class="section" id="section-plans" aria-labelledby="plans-title">
+        <button type="button" class="back-btn" onclick="switchSection('overview')">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="19" y1="12" x2="5" y2="12"/>
+            <polyline points="12 19 5 12 12 5"/>
+          </svg>
+          Back to Overview
+        </button>
+        <div style="display: grid; grid-template-columns: 1fr; gap: 24px;">
+          <!-- A) Simple Monthly Plans Card -->
+          <article class="kpi-card" style="grid-column: 1 / -1; padding: 24px; background: var(--dark-green-card); border: 1px solid var(--border); border-radius: var(--radius-lg);">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
+              <div>
+                <h3 class="panel-title" style="margin: 0;">Simple Monthly Plans</h3>
+                <p class="muted" style="margin: 4px 0 0;">Choose a plan that fits your business. Upgrade anytime.</p>
+              </div>
+              <div id="currentPlanBadge" style="display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; background: rgba(52, 211, 153, 0.15); border: 1px solid #34D399; border-radius: 999px; font-size: 13px; font-weight: 600; color: #34D399; cursor: pointer;" onclick="switchSection('plans')">
+                <span id="planBadgeText">Loading...</span>
+              </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px;">
+              <!-- Starter Plan -->
+              <article style="background: var(--dark-green-elevated); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 24px; position: relative;">
+                <div style="position: absolute; top: -12px; left: 50%; transform: translateX(-50%); background: var(--dark-blue); color: #fff; padding: 4px 16px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap;">Most Popular</div>
+                <h4 style="font-size: 16px; font-weight: 700; color: var(--text-primary); margin-bottom: 8px;">Starter Plan</h4>
+                <div style="font-size: 32px; font-weight: 800; color: var(--text-primary); margin-bottom: 4px;">₹499<span style="font-size: 14px; font-weight: 400; color: var(--text-muted);">/month</span></div>
+                <ul style="list-style: none; padding: 0; margin: 20px 0; display: flex; flex-direction: column; gap: 10px;">
+                  <li style="display: flex; align-items: center; gap: 10px; color: var(--text-secondary);"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> 1 Business</li>
+                  <li style="display: flex; align-items: center; gap: 10px; color: var(--text-secondary);"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> 24/7 AI Booking Assistant</li>
+                  <li style="display: flex; align-items: center; gap: 10px; color: var(--text-secondary);"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> WhatsApp Booking Links</li>
+                  <li style="display: flex; align-items: center; gap: 10px; color: var(--text-secondary);"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> UPI Advance Lock</li>
+                </ul>
+                <button type="button" class="btn-primary" onclick="openPaymentModal('starter')" style="width: 100%; justify-content: center;">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/></svg>
+                  Choose Starter
+                </button>
+              </article>
+
+              <!-- Pro Plan -->
+              <article style="background: var(--dark-green-elevated); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 24px; position: relative;">
+                <div style="position: absolute; top: -12px; left: 50%; transform: translateX(-50%); background: linear-gradient(135deg, #0B1E47, #163375); color: #fff; padding: 4px 16px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap;">Best Value</div>
+                <h4 style="font-size: 16px; font-weight: 700; color: var(--text-primary); margin-bottom: 8px;">Pro Plan</h4>
+                <div style="font-size: 32px; font-weight: 800; color: var(--text-primary); margin-bottom: 4px;">₹799<span style="font-size: 14px; font-weight: 400; color: var(--text-muted);">/month</span></div>
+                <ul style="list-style: none; padding: 0; margin: 20px 0; display: flex; flex-direction: column; gap: 10px;">
+                  <li style="display: flex; align-items: center; gap: 10px; color: var(--text-secondary);"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> Unlimited Businesses</li>
+                  <li style="display: flex; align-items: center; gap: 10px; color: var(--text-secondary);"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> Staff & Time-Off Manager</li>
+                  <li style="display: flex; align-items: center; gap: 10px; color: var(--text-secondary);"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> Priority AI Engine</li>
+                  <li style="display: flex; align-items: center; gap: 10px; color: var(--text-secondary);"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg> UPI Advance Lock</li>
+                </ul>
+                <button type="button" class="btn-primary" onclick="openPaymentModal('pro')" style="width: 100%; justify-content: center; background: linear-gradient(135deg, #0B1E47, #163375);">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7H5a2 2 0 0 1 0-4h14v4"/></svg>
+                  Choose Pro
+                </button>
+              </article>
+            </div>
+
+            <!-- UPI Payment Modal (inline) -->
+            <div id="paymentModal" style="display: none; margin-top: 24px; padding: 24px; background: var(--dark-green-elevated); border: 1px solid var(--border); border-radius: var(--radius-lg); animation: sectionEnter 0.2s ease-out;">
+              <h4 style="font-size: 16px; font-weight: 700; margin-bottom: 16px; color: var(--text-primary);" id="paymentModalTitle">UPI Payment</h4>
+              <div style="display: grid; grid-template-columns: 1fr; gap: 16px;">
+                <div>
+                  <label style="font-size: 12px; font-weight: 600; color: var(--text-secondary); display: block; margin-bottom: 6px;">UPI ID to Pay</label>
+                  <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <code id="paymentUpiId" style="flex: 1; background: var(--input-bg); padding: 12px 16px; border-radius: var(--radius-md); border: 1px solid var(--border); color: var(--text-primary); font-family: monospace; font-size: 14px;"></code>
+                    <button type="button" class="btn-ghost" onclick="copyToClipboard(document.getElementById('paymentUpiId').textContent)" style="white-space: nowrap;">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      Copy
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label style="font-size: 12px; font-weight: 600; color: var(--text-secondary); display: block; margin-bottom: 6px;">Amount</label>
+                  <div style="background: var(--input-bg); padding: 12px 16px; border-radius: var(--radius-md); border: 1px solid var(--border); color: var(--text-primary); font-size: 18px; font-weight: 700;" id="paymentAmount">₹499</div>
+                </div>
+                <div>
+                  <label style="font-size: 12px; font-weight: 600; color: var(--text-secondary); display: block; margin-bottom: 6px;">UTR / Transaction ID <span style="color: var(--dark-blue);">*</span></label>
+                  <input type="text" id="paymentUtr" placeholder="Enter 12-digit UTR from your bank/UPI app" style="width: 100%; padding: 12px 16px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--input-bg); color: var(--text-primary); font-size: 14px;">
+                </div>
+                <div style="display: flex; gap: 12px; margin-top: 8px;">
+                  <button type="button" class="btn-primary" onclick="submitPaymentRequest()" style="flex: 1; justify-content: center;">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                    Submit for Verification
+                  </button>
+                  <button type="button" class="btn-ghost" onclick="closePaymentModal()" style="flex: 1; justify-content: center;">Cancel</button>
+                </div>
+              </div>
+              <p id="paymentStatus" style="margin-top: 16px; font-size: 13px; text-align: center; min-height: 20px;"></p>
+            </div>
+          </article>
+
+          <!-- B) Refer & Earn (1 Month Free) Card -->
+          <article class="kpi-card" style="grid-column: 1 / -1; padding: 24px; background: var(--dark-green-card); border: 1px solid var(--border); border-radius: var(--radius-lg);">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px; flex-wrap: wrap; gap: 12px;">
+              <div>
+                <h3 class="panel-title" style="margin: 0;">Refer & Earn — 1 Month Free!</h3>
+                <p class="muted" style="margin: 4px 0 0;">Share your code. When they sign up, you both get +30 days free.</p>
+              </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr; gap: 20px;">
+              <!-- Referral Code & Link -->
+              <div style="background: var(--dark-green-elevated); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 20px;">
+                <h4 style="font-size: 14px; font-weight: 700; color: var(--text-primary); margin-bottom: 16px;">Your Referral Code</h4>
+                <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 16px;">
+                  <code id="referralCodeDisplay" style="flex: 1; background: var(--dark-blue); color: #fff; padding: 16px 24px; border-radius: var(--radius-md); font-size: 20px; font-weight: 800; letter-spacing: 2px; text-align: center; font-family: monospace; min-width: 200px;">SMARTX7K2</code>
+                  <button type="button" class="btn-primary" onclick="copyToClipboard(document.getElementById('referralCodeDisplay').textContent)" style="white-space: nowrap;">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    Copy Code
+                  </button>
+                </div>
+                <div style="margin-top: 16px;">
+                  <label style="font-size: 12px; font-weight: 600; color: var(--text-secondary); display: block; margin-bottom: 8px;">Shareable Invite Link</label>
+                  <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <input type="text" id="referralLinkDisplay" readonly style="flex: 1; background: var(--input-bg); padding: 12px 16px; border-radius: var(--radius-md); border: 1px solid var(--border); color: var(--text-primary); font-size: 13px; font-family: monospace;">
+                    <button type="button" class="btn-primary" onclick="copyToClipboard(document.getElementById('referralLinkDisplay').value)" style="white-space: nowrap;">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      Copy Link
+                    </button>
+                    <a id="whatsappShareBtn" href="#" target="_blank" class="btn-primary" style="background: #10B981; white-space: nowrap; text-decoration: none; justify-content: center;">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                      Share on WhatsApp
+                    </a>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Stats -->
+              <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px;">
+                <article style="background: var(--dark-green-elevated); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 24px; text-align: center;">
+                  <div style="font-size: 36px; font-weight: 800; color: #34D399; line-height: 1.1;" id="statReferrals">0</div>
+                  <div style="font-size: 13px; color: var(--text-secondary); margin-top: 4px;">Total Referrals</div>
+                </article>
+                <article style="background: var(--dark-green-elevated); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 24px; text-align: center;">
+                  <div style="font-size: 36px; font-weight: 800; color: #10B981; line-height: 1.1;" id="statFreeMonths">0</div>
+                  <div style="font-size: 13px; color: var(--text-secondary); margin-top: 4px;">Free Months Earned</div>
+                </article>
+              </div>
+            </div>
+          </article>
+        </div>
+      </section>
     </main>
   </div>
 
   <script>
+    // OWNER_UPI_ID will be injected by the server
+    const OWNER_UPI_ID = 'smartbooking@upi';
     // ==================== STATE ====================
     let chatHistory = [];
     let allBusinesses = {};
@@ -1544,6 +1797,18 @@ function generateDashboard(user) {
         loadBusinessConfig();
         updateRevenueStats(data.records);
         updateKPIs(data.records, data.businesses);
+
+        // Load user plan and referral info
+        try {
+          const authRes = await fetch('/api/auth/me');
+          const authData = await authRes.json();
+          if (authData.authenticated && authData.user) {
+            updatePlanPills(authData.user);
+            loadReferralInfo(authData.user);
+          }
+        } catch (e) {
+          console.error('Failed to load plan info:', e);
+        }
       } catch (e) {
         console.error('Init failed:', e);
       }
@@ -1621,6 +1886,7 @@ function generateDashboard(user) {
       if (sectionId === 'chat') resetChat();
       if (sectionId === 'bookings') renderRecords(window.__lastRecords || []);
       if (sectionId === 'admin') loadBusinessConfig();
+      if (sectionId === 'plans') loadPlansAndReferral();
     }
 
     // Add sectionExit animation dynamically
@@ -2211,6 +2477,142 @@ function generateDashboard(user) {
       window.location.reload();
     }
 
+    // ==================== PLANS & REFERRAL ====================
+    async function loadPlansAndReferral() {
+      try {
+        const res = await fetch('/api/auth/me');
+        const data = await res.json();
+        if (!data.authenticated || !data.user) return;
+
+        const user = data.user;
+        updatePlanPills(user);
+        loadReferralInfo(user);
+      } catch (e) {
+        console.error('Failed to load plans:', e);
+      }
+    }
+
+    function updatePlanPills(user) {
+      const plan = user.plan || 'trial';
+      const expiresAt = user.planExpiresAt ? new Date(user.planExpiresAt) : null;
+      const now = new Date();
+      let daysLeft = 0;
+      if (expiresAt) {
+        const diff = expiresAt - now;
+        daysLeft = Math.max(0, Math.ceil(diff / (1000 * 60 * 60 * 24)));
+      }
+
+      let planText = '';
+      if (plan === 'trial') {
+        planText = '14-Day Trial - ' + daysLeft + 'd left';
+      } else if (plan === 'starter') {
+        planText = 'Starter Plan - ' + daysLeft + 'd left';
+      } else if (plan === 'pro') {
+        planText = 'Pro Plan - ' + daysLeft + 'd left';
+      } else {
+        planText = plan + ' - ' + daysLeft + 'd left';
+      }
+
+      const overviewPill = document.getElementById('overviewPlanText');
+      const plansBadge = document.getElementById('planBadgeText');
+      if (overviewPill) overviewPill.textContent = planText;
+      if (plansBadge) plansBadge.textContent = planText;
+
+      // Update plan badge style
+      const badge = document.getElementById('currentPlanBadge');
+      if (badge) {
+        badge.style.background = plan === 'pro' ? 'rgba(11, 30, 71, 0.2)' : plan === 'starter' ? 'rgba(52, 211, 153, 0.15)' : 'rgba(245, 158, 11, 0.15)';
+        badge.style.borderColor = plan === 'pro' ? '#0B1E47' : plan === 'starter' ? '#34D399' : '#F59E0B';
+        badge.style.color = plan === 'pro' ? '#60A5FA' : plan === 'starter' ? '#34D399' : '#FBBF24';
+      }
+    }
+
+    function loadReferralInfo(user) {
+      const code = user.referralCode || 'SMART0000';
+      const referralLink = window.location.origin + '/?ref=' + code;
+
+      document.getElementById('referralCodeDisplay').textContent = code;
+      document.getElementById('referralLinkDisplay').value = referralLink;
+
+      const whatsappBtn = document.getElementById('whatsappShareBtn');
+      if (whatsappBtn) {
+        const msg = encodeURIComponent('Hey! Join me on Smart Booking and we both get 1 month free! Use my code: ' + code + ' or sign up here: ' + referralLink);
+        whatsappBtn.href = 'https://wa.me/?text=' + msg;
+      }
+
+      document.getElementById('statReferrals').textContent = user.referralCount || 0;
+      document.getElementById('statFreeMonths').textContent = user.freeMonthsEarned || 0;
+    }
+
+    // ==================== PAYMENT MODAL ====================
+    let currentPaymentPlan = 'starter';
+
+    function openPaymentModal(plan) {
+      currentPaymentPlan = plan;
+      const amount = plan === 'pro' ? 799 : 499;
+      const ownerUpiId = (typeof OWNER_UPI_ID !== 'undefined' ? OWNER_UPI_ID : 'smartbooking@upi');
+
+      document.getElementById('paymentModalTitle').textContent = (plan === 'pro' ? 'Pro' : 'Starter') + ' Plan - UPI Payment';
+      document.getElementById('paymentUpiId').textContent = ownerUpiId;
+      document.getElementById('paymentAmount').textContent = '₹' + amount;
+      document.getElementById('paymentUtr').value = '';
+      document.getElementById('paymentStatus').textContent = '';
+      document.getElementById('paymentModal').style.display = 'block';
+      document.getElementById('paymentUtr').focus();
+    }
+
+    function closePaymentModal() {
+      document.getElementById('paymentModal').style.display = 'none';
+    }
+
+    async function submitPaymentRequest() {
+      const utr = document.getElementById('paymentUtr').value.trim();
+      if (!utr) {
+        document.getElementById('paymentStatus').innerHTML = '<span style="color: #EF4444;">Please enter UTR</span>';
+        return;
+      }
+      if (utr.length < 10) {
+        document.getElementById('paymentStatus').innerHTML = '<span style="color: #EF4444;">UTR appears invalid (too short)</span>';
+        return;
+      }
+
+      const btn = document.querySelector('#paymentModal .btn-primary');
+      const originalText = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="animation: spin 1s linear infinite;"><circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3" fill="none" stroke-dasharray="30 100"/></svg> Submitting...';
+
+      try {
+        const res = await fetch('/api/subscription/upgrade', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ plan: currentPaymentPlan, utrReference: utr })
+        });
+        const data = await res.json();
+
+        if (data.success) {
+          document.getElementById('paymentStatus').innerHTML = '<span style="color: #34D399;">✓ ' + data.message + '</span>';
+          setTimeout(() => {
+            closePaymentModal();
+            loadPlansAndReferral();
+          }, 2000);
+        } else {
+          document.getElementById('paymentStatus').innerHTML = '<span style="color: #EF4444;">✗ ' + (data.error || 'Submission failed') + '</span>';
+        }
+      } catch (e) {
+        document.getElementById('paymentStatus').innerHTML = '<span style="color: #EF4444;">✗ ' + e.message + '</span>';
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = originalText;
+      }
+    }
+
+    function copyToClipboard(text) {
+      navigator.clipboard.writeText(text).then(() => showToast('Copied!')).catch(() => {
+        prompt('Copy:', text);
+      });
+    }
+
     // ==================== TOAST ====================
     function showToast(message) {
       const toast = document.createElement('div');
@@ -2224,7 +2626,7 @@ function generateDashboard(user) {
       if (!document.getElementById('toastStyles')) {
         const s = document.createElement('style');
         s.id = 'toastStyles';
-        s.textContent = '@keyframes toastIn{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}@keyframes toastOut{from{opacity:1;transform:translateY(0)}to{opacity:0;transform:translateY(20px)}}';
+        s.textContent = '@keyframes toastIn{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}@keyframes toastOut{from{opacity:1;transform:translateY(0)}to{opacity:0;transform:translateY(20px)}}@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}';
         document.head.appendChild(s);
       }
     }
@@ -2323,6 +2725,11 @@ function generateLoginPage() {
         <label for="signupPassword">Password</label>
         <input type="password" id="signupPassword" autocomplete="new-password" required minlength="6" placeholder="Min. 6 characters">
       </div>
+      <div class="form-group">
+        <label for="signupReferralCode">Referral Code (Optional)</label>
+        <input type="text" id="signupReferralCode" autocomplete="off" placeholder="Enter referral code (e.g., SMARTX7K2)" style="text-transform: uppercase;" maxlength="9">
+        <p class="muted" style="font-size: 11px; margin-top: 4px;">Enter a referral code to get 1 month free for both you and the referrer!</p>
+      </div>
       <button type="submit" class="btn btn-primary">Create Account</button>
     </form>
 
@@ -2349,6 +2756,16 @@ function generateLoginPage() {
     function showError(msg) {
       document.getElementById('errorMsg').textContent = msg;
     }
+
+    // Auto-fill referral code from URL
+    (function() {
+      const params = new URLSearchParams(window.location.search);
+      const ref = params.get('ref');
+      if (ref) {
+        const input = document.getElementById('signupReferralCode');
+        if (input) input.value = ref.toUpperCase();
+      }
+    })();
 
     async function handleLogin(e) {
       e.preventDefault();
@@ -2398,7 +2815,8 @@ function generateLoginPage() {
           body: JSON.stringify({
             businessName: document.getElementById('signupBusinessName').value,
             email: document.getElementById('signupEmail').value,
-            password: document.getElementById('signupPassword').value
+            password: document.getElementById('signupPassword').value,
+            referralCode: document.getElementById('signupReferralCode').value.trim().toUpperCase()
           })
         });
         const data = await res.json();
