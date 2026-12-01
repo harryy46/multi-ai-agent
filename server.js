@@ -1818,13 +1818,12 @@ function generateDashboard(user) {
         updateRevenueStats(data.records);
         updateKPIs(data.records, data.businesses);
 
-        // Load user plan and referral info
+        // Load user plan info
         try {
           const authRes = await fetch('/api/auth/me');
           const authData = await authRes.json();
           if (authData.authenticated && authData.user) {
             updatePlanPills(authData.user);
-            loadReferralInfo(authData.user);
           } else {
             // Not authenticated - set fallback text
             document.getElementById('overviewPlanText').textContent = 'Guest / Demo';
@@ -2510,9 +2509,24 @@ function generateDashboard(user) {
         const res = await fetch('/api/auth/me');
         const data = await res.json();
         if (!data.authenticated || !data.user) {
-          // Not authenticated - set fallback text
+          // Not authenticated - set fallback text and default referral code
           document.getElementById('overviewPlanText').textContent = 'Guest / Demo';
           document.getElementById('planBadgeText').textContent = 'Guest';
+          
+          // Set default referral code for guests
+          const defaultCode = 'SMART0000';
+          const referralLink = window.location.origin + '/?ref=' + defaultCode;
+          document.getElementById('referralCodeDisplay').textContent = defaultCode;
+          document.getElementById('referralLinkDisplay').value = referralLink;
+          
+          const whatsappBtn = document.getElementById('whatsappShareBtn');
+          if (whatsappBtn) {
+            const msg = encodeURIComponent('Hey! Join me on Smart Booking Desk and we both get 1 month free! Use my code: ' + defaultCode + ' or sign up here: ' + referralLink);
+            whatsappBtn.href = 'https://wa.me/?text=' + msg;
+          }
+          
+          document.getElementById('statReferrals').textContent = '0';
+          document.getElementById('statFreeMonths').textContent = '0';
           return;
         }
 
