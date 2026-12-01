@@ -577,7 +577,7 @@ function generateDashboard(user) {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Smart Booking — AI Appointment & Business SaaS</title>
+  <title>Smart Booking Desk — AI Appointment & Business SaaS</title>
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#0B1E47">
   <script>if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js").catch(function(){});}</script>
@@ -1018,13 +1018,13 @@ function generateDashboard(user) {
       </div>
 
       <div class="header-center">
-        <a href="#" class="logo" id="logoBtn" aria-label="Smart Booking - Back to Overview">
+        <a href="#" class="logo" id="logoBtn" aria-label="Smart Booking Desk - Back to Overview">
           <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
             <rect width="32" height="32" rx="8" fill="#0B1E47"/>
             <path d="M10 10L16 16L22 10" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
             <path d="M16 16V22" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
           </svg>
-          Smart Booking
+          Smart Booking Desk
         </a>
       </div>
 
@@ -2111,7 +2111,7 @@ function generateDashboard(user) {
 
     function openReceipt(id, biz, name, phone, type, details) {
       const win = window.open('', '_blank');
-      win.document.write('<html><head><title>Receipt ' + id + '</title><style>body{font-family:system-ui;padding:20px;background:#F3F6FA;color:#1A2A4A}.card{background:#fff;border:1px solid #E0E4EE;border-radius:12px;padding:24px;max-width:400px;margin:0 auto;box-shadow:0 4px 12px rgba(11,30,71,0.08)}</style></head><body><div class="card"><h2 style="margin-bottom:16px;color:#0B1E47;">Booking Receipt</h2><p><strong>ID:</strong> ' + id + '</p><p><strong>Business:</strong> ' + biz + '</p><p><strong>Customer:</strong> ' + name + ' (' + phone + ')</p><p><strong>Type:</strong> ' + type + '</p><p><strong>Details:</strong> ' + details + '</p><p style="margin-top:24px;color:#94A3B8;font-size:12px;">Smart Booking SaaS</p></div></body></html>');
+      win.document.write('<html><head><title>Receipt ' + id + '</title><style>body{font-family:system-ui;padding:20px;background:#F3F6FA;color:#1A2A4A}.card{background:#fff;border:1px solid #E0E4EE;border-radius:12px;padding:24px;max-width:400px;margin:0 auto;box-shadow:0 4px 12px rgba(11,30,71,0.08)}</style></head><body><div class="card"><h2 style="margin-bottom:16px;color:#0B1E47;">Booking Receipt</h2><p><strong>ID:</strong> ' + id + '</p><p><strong>Business:</strong> ' + biz + '</p><p><strong>Customer:</strong> ' + name + ' (' + phone + ')</p><p><strong>Type:</strong> ' + type + '</p><p><strong>Details:</strong> ' + details + '</p><p style="margin-top:24px;color:#94A3B8;font-size:12px;">Smart Booking Desk SaaS</p></div></body></html>');
     }
 
     // ==================== STATS & KPIs ====================
@@ -2571,7 +2571,7 @@ function generateDashboard(user) {
 
       const whatsappBtn = document.getElementById('whatsappShareBtn');
       if (whatsappBtn) {
-        const msg = encodeURIComponent('Hey! Join me on Smart Booking and we both get 1 month free! Use my code: ' + code + ' or sign up here: ' + referralLink);
+        const msg = encodeURIComponent('Hey! Join me on Smart Booking Desk and we both get 1 month free! Use my code: ' + code + ' or sign up here: ' + referralLink);
         whatsappBtn.href = 'https://wa.me/?text=' + msg;
       }
 
@@ -2679,7 +2679,7 @@ function generateLoginPage() {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Smart Booking — Sign In</title>
+  <title>Smart Booking Desk — Sign In</title>
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#0B1E47">
   <script>if("serviceWorker" in navigator){navigator.serviceWorker.register("/sw.js").catch(function(){});}</script>
@@ -2723,7 +2723,7 @@ function generateLoginPage() {
           <path d="M10 10L16 16L22 10" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
           <path d="M16 16V22" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
         </svg>
-        Smart Booking
+        Smart Booking Desk
       </div>
       <div class="subtitle">Enterprise Booking & Support SaaS</div>
     </div>
@@ -2772,7 +2772,7 @@ function generateLoginPage() {
     <button type="button" class="btn btn-ghost" onclick="location.href='/'">Continue as Guest (View Demo)</button>
 
     <div class="footer-text">
-      Smart Booking — AI Appointment & Business SaaS
+      Smart Booking Desk — AI Appointment & Business SaaS
     </div>
   </div>
 
@@ -2877,8 +2877,8 @@ function generateLoginPage() {
 
 app.get("/manifest.json", (req, res) => {
   res.json({
-    name: "Smart Booking — AI Appointment & Business SaaS",
-    short_name: "Smart Booking",
+    name: "Smart Booking Desk — AI Appointment & Business SaaS",
+    short_name: "Smart Booking Desk",
     start_url: "/",
     display: "standalone",
     background_color: "#F3F6FA",
