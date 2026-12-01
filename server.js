@@ -700,6 +700,17 @@ function generateDashboard(user) {
     .btn-logout:hover { background: #B91C1C !important; }
     .btn-logout:active { transform: scale(0.96); }
 
+    .btn-login {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 8px 16px; border-radius: var(--radius-md);
+      background: #10B981 !important; border: 1px solid #34D399 !important;
+      color: #FFFFFF !important; font-size: 13px; font-weight: 600;
+      cursor: pointer; transition: all var(--transition-fast);
+      text-decoration: none;
+    }
+    .btn-login:hover { background: #059669 !important; border-color: #34D399 !important; transform: translateY(-1px); }
+    .btn-login:active { transform: scale(0.98); }
+
     /* Drawer Backdrop */
     .drawer-backdrop {
       position: fixed; inset: 0; z-index: 90;
@@ -1030,8 +1041,19 @@ function generateDashboard(user) {
 
       <div class="header-right">
         <span class="status-badge" aria-label="System status">Cloud Synced</span>
-        <span class="user-info" id="userEmail">${user.email}</span>
-        <button type="button" class="btn-logout" onclick="logout()">Logout</button>
+        ${user.isGuest ? `
+          <button type="button" class="btn-login" onclick="location.href='/login'">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 6px;">
+              <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+              <polyline points="10 17 15 12 10 5"/>
+              <line x1="15" y1="12" x2="3" y2="12"/>
+            </svg>
+            Login / Sign Up
+          </button>
+        ` : `
+          <span class="user-info" id="userEmail">${user.email}</span>
+          <button type="button" class="btn-logout" onclick="logout()">Logout</button>
+        `}
       </div>
     </header>
 
@@ -2687,7 +2709,9 @@ function generateDashboard(user) {
 </html>`;
 }
 
-function generateLoginPage() {
+function generateLoginPage(mode, ref) {
+  const isSignup = mode === 'signup';
+  const refCode = ref || '';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -2743,13 +2767,13 @@ function generateLoginPage() {
     </div>
 
     <div class="tabs" role="tablist">
-      <button type="button" role="tab" class="tab-btn active" id="tabLogin" aria-selected="true" onclick="switchTab('login')">Sign In</button>
-      <button type="button" role="tab" class="tab-btn" id="tabSignup" aria-selected="false" onclick="switchTab('signup')">Sign Up</button>
+      <button type="button" role="tab" class="tab-btn ${!isSignup ? 'active' : ''}" id="tabLogin" aria-selected="${!isSignup}" onclick="switchTab('login')">Sign In</button>
+      <button type="button" role="tab" class="tab-btn ${isSignup ? 'active' : ''}" id="tabSignup" aria-selected="${isSignup}" onclick="switchTab('signup')">Sign Up</button>
     </div>
 
     <div id="errorMsg" class="error"></div>
 
-    <form id="formLogin" novalidate>
+    <form id="formLogin" ${isSignup ? 'class="hidden"' : ''} novalidate>
       <div class="form-group">
         <label for="loginEmail">Email</label>
         <input type="email" id="loginEmail" autocomplete="email" required placeholder="you@domain.com">
@@ -2761,7 +2785,7 @@ function generateLoginPage() {
       <button type="submit" class="btn btn-primary">Sign In</button>
     </form>
 
-    <form id="formSignup" class="hidden" novalidate>
+    <form id="formSignup" ${isSignup ? '' : 'class="hidden"'} novalidate>
       <div class="form-group">
         <label for="signupBusinessName">Business Name (optional)</label>
         <input type="text" id="signupBusinessName" autocomplete="organization" placeholder="e.g., Royal Salon">
@@ -2776,7 +2800,7 @@ function generateLoginPage() {
       </div>
       <div class="form-group">
         <label for="signupReferralCode">Referral Code (Optional)</label>
-        <input type="text" id="signupReferralCode" autocomplete="off" placeholder="Enter referral code (e.g., SMARTX7K2)" style="text-transform: uppercase;" maxlength="9">
+        <input type="text" id="signupReferralCode" autocomplete="off" placeholder="Enter referral code (e.g., SMARTX7K2)" style="text-transform: uppercase;" maxlength="9" value="${refCode}">
         <p class="muted" style="font-size: 11px; margin-top: 4px;">Enter a referral code to get 1 month free for both you and the referrer!</p>
       </div>
       <button type="submit" class="btn btn-primary">Create Account</button>
@@ -2791,8 +2815,12 @@ function generateLoginPage() {
   </div>
 
   <script>
+    // Initial state from server-side template
+    let isSignup = ${isSignup};
+
     function switchTab(tab) {
       const isLogin = tab === 'login';
+      isSignup = !isLogin;
       document.getElementById('formLogin').classList.toggle('hidden', !isLogin);
       document.getElementById('formSignup').classList.toggle('hidden', isLogin);
       document.getElementById('tabLogin').classList.toggle('active', isLogin);
@@ -2908,13 +2936,24 @@ self.addEventListener('fetch', e => e.respondWith(caches.match(e.request).then(r
 });
 
 app.get("/", optionalAuth, (req, res) => {
-  if (req.user) res.send(generateDashboard(req.user));
-  else res.send(generateLoginPage());
+  if (req.user) {
+    res.send(generateDashboard(req.user));
+  } else if (req.query.ref) {
+    // Unauthenticated user with referral code - redirect to signup with ref
+    res.redirect('/login?mode=signup&ref=' + encodeURIComponent(req.query.ref));
+  } else {
+    // Guest mode - show dashboard with guest user
+    res.send(generateDashboard({ email: 'Guest', isGuest: true }));
+  }
 });
 
-app.get("/", optionalAuth, (req, res) => {
-  if (req.user) res.send(generateDashboard(req.user));
-  else res.send(generateLoginPage());
+app.get("/login", optionalAuth, (req, res) => {
+  if (req.user) {
+    return res.redirect('/');
+  }
+  const mode = req.query.mode || 'login';
+  const ref = req.query.ref || '';
+  res.send(generateLoginPage(mode, ref));
 });
 
 const PORT = process.env.PORT || 3000;
