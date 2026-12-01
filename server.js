@@ -1829,7 +1829,7 @@ function generateDashboard(user) {
     // ==================== INITIALIZATION ====================
     async function init() {
       try {
-        const res = await fetch('/api/data');
+        const res = await fetch('/api/data', { credentials: 'include' });
         const data = await res.json();
         populateDropdown(data.businesses);
         renderRecords(data.records);
@@ -1842,7 +1842,7 @@ function generateDashboard(user) {
 
         // Load user plan info
         try {
-          const authRes = await fetch('/api/auth/me');
+          const authRes = await fetch('/api/auth/me', { credentials: 'include' });
           const authData = await authRes.json();
           if (authData.authenticated && authData.user) {
             updatePlanPills(authData.user);
@@ -2528,7 +2528,7 @@ function generateDashboard(user) {
     // ==================== PLANS & REFERRAL ====================
     async function loadPlansAndReferral() {
       try {
-        const res = await fetch('/api/auth/me');
+        const res = await fetch('/api/auth/me', { credentials: 'include' });
         const data = await res.json();
         if (!data.authenticated || !data.user) {
           // Not authenticated - set fallback text and default referral code
