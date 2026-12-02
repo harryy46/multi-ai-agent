@@ -127,6 +127,28 @@ function rateLimiter(max = RATE_LIMIT_MAX, windowMs = RATE_LIMIT_WINDOW) {
   }
 }
 
+// Generate unique 6-digit booking code for businesses
+function generateBookingCode() {
+  const db = loadDB();
+  let code;
+  let exists = true;
+  while (exists) {
+    code = Math.floor(100000 + Math.random() * 900000).toString(); // 6-digit code
+    exists = Object.values(db.businesses).some(b => b.bookingCode === code);
+  }
+  return code;
+}
+
+// Generate unique referral code for users
+function generateReferralCode() {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let code = 'SMART';
+  for (let i = 0; i < 4; i++) {
+    code += 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.charAt(Math.floor(Math.random() * 36));
+  }
+  return code;
+}
+
 // Apply stricter rate limiting to auth endpoints
 app.use('/api/auth/login', rateLimiter(10, 15 * 60 * 1000)); // 10 per 15 min
 app.use('/api/auth/signup', rateLimiter(5, 15 * 60 * 1000)); // 5 per 15 min
@@ -221,7 +243,8 @@ const defaultData = {
         payeeName: "",
         advanceAmount: 0,
         advanceType: "fixed"
-      }
+      },
+      bookingCode: "",
     },
     restaurant: {
       id: "restaurant",
@@ -261,7 +284,8 @@ const defaultData = {
         payeeName: "",
         advanceAmount: 0,
         advanceType: "fixed"
-      }
+      },
+      bookingCode: "",
     },
     ecommerce: {
       id: "ecommerce",
@@ -301,7 +325,8 @@ const defaultData = {
         payeeName: "",
         advanceAmount: 0,
         advanceType: "fixed"
-      }
+      },
+      bookingCode: ""
     }
   },
   records: [],
@@ -314,7 +339,19 @@ function loadDB() {
     fs.writeFileSync(DB_FILE, JSON.stringify(defaultData, null, 2));
     return defaultData;
   }
-  return JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
+  const data = JSON.parse(fs.readFileSync(DB_FILE, 'utf-8'));
+  // Backfill bookingCode for existing businesses
+  let updated = false;
+  Object.values(data.businesses).forEach(business => {
+    if (!business.bookingCode) {
+      business.bookingCode = generateBookingCode();
+      updated = true;
+    }
+  });
+  if (updated) {
+    fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
+  }
+  return data;
 }
 
 function saveDB(data) {
@@ -578,7 +615,8 @@ app.post('/api/businesses', authRequired, async (req, res) => {
       workingHours: { monday: { open: "10:00", close: "20:00", closed: false }, tuesday: { open: "10:00", close: "20:00", closed: false }, wednesday: { open: "10:00", close: "20:00", closed: false }, thursday: { open: "10:00", close: "20:00", closed: false }, friday: { open: "10:00", close: "20:00", closed: false }, saturday: { open: "10:00", close: "20:00", closed: false }, sunday: { open: "10:00", close: "20:00", closed: true } },
       timeOff: [],
       staff: [],
-      upi: { enabled: false, upiId: '', payeeName: '', advanceAmount: 0, advanceType: 'fixed' }
+      upi: { enabled: false, upiId: '', payeeName: '', advanceAmount: 0, advanceType: 'fixed' },
+      bookingCode: generateBookingCode()
     };
 
     const db = loadDB();
@@ -1741,7 +1779,7 @@ function generateDashboard(user) {
           </aside>
           <div class="admin-content">
             <!-- Profile Tab -->
-            <div class="admin-panel active" id="admin-profile" role="tabpanel" aria-labelledby="profile-tab">
+            <div class="admin-panel active" id="admin-panel" role="tabpanel" aria-labelledby="profile-tab">
               <h3 class="panel-title" style="margin-bottom: 20px;">Admin & Business Profile</h3>
               <div class="form-grid">
                 <div class="form-field">
@@ -1769,7 +1807,30 @@ function generateDashboard(user) {
                   <textarea id="cfgBio" rows="2" placeholder="Short description for customers"></textarea>
                 </div>
               </div>
-            </div>
+              <div style="margin-top: 24px; padding: 20px; background: var(--dark-green-elevated); border: 1px solid var(--border); border-radius: var(--radius-lg);">
+                <h4 style="font-size: 14px; font-weight: 700; color: var(--text-secondary); margin-bottom: 16px;">Unique Booking Code</h4>
+                <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 16px;">
+                  <code id="adminBookingCodeDisplay" style="flex: 1; background: var(--dark-blue); color: #fff; padding: 16px 24px; border-radius: var(--radius-md); font-size: 24px; font-weight: 800; letter-spacing: 4px; text-align: center; font-family: monospace; min-width: 200px;">-</code>
+                  <button type="button" class="btn-primary" onclick="copyToClipboard(document.getElementById('adminBookingCodeDisplay').textContent)" style="white-space: nowrap;">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    Copy Code
+                  </button>
+                </div>
+                <div style="margin-top: 16px;">
+                  <label style="font-size: 12px; font-weight: 600; color: var(--text-secondary); display: block; margin-bottom: 8px;">Direct Booking Link</label>
+                  <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <input type="text" id="adminBookingLinkDisplay" readonly style="flex: 1; background: var(--input-bg); padding: 12px 16px; border-radius: var(--radius-md); border: 1px solid var(--border); color: var(--text-primary); font-size: 13px; font-family: monospace;">
+                    <button type="button" class="btn-primary" onclick="copyToClipboard(document.getElementById('adminBookingLinkDisplay').value)" style="white-space: nowrap;">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      Copy Link
+                    </button>
+                    <a id="adminWhatsappShareBtn" href="#" target="_blank" class="btn-primary" style="background: #10B981; white-space: nowrap; text-decoration: none; justify-content: center;">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                      Share on WhatsApp
+                    </a>
+                  </div>
+                </div>
+              </div>
 
             <!-- WhatsApp Tab -->
             <div class="admin-panel" id="admin-whatsapp" role="tabpanel" aria-labelledby="whatsapp-tab">
@@ -2600,6 +2661,19 @@ function generateDashboard(user) {
         document.getElementById('cfgUpiPayeeName').value = biz.upi?.payeeName || '';
 
         currentConfigBizId = bizId;
+
+        // Update booking code display in admin dashboard
+        if (biz.bookingCode) {
+          document.getElementById('adminBookingCodeDisplay').textContent = biz.bookingCode;
+          const referralLink = window.location.origin + '/book/' + biz.bookingCode;
+          document.getElementById('adminBookingLinkDisplay').value = referralLink;
+          
+          const whatsappBtn = document.getElementById('adminWhatsappShareBtn');
+          if (whatsappBtn) {
+            const msg = encodeURIComponent('Hey! Join me on Smart Booking Desk and we both get 1 month free! Use my code: ' + biz.bookingCode + ' or sign up here: ' + referralLink);
+            document.getElementById('adminWhatsappShareBtn').href = 'https://wa.me/?text=' + msg;
+          }
+        }
       } catch (e) { console.error('Failed to load business config:', e); }
     }
 
@@ -3266,6 +3340,114 @@ function generateLoginPage(mode, ref) {
 </html>`;
 }
 
+function generateBookingPage(business) {
+  const origin = 'https://multi-ai-agent-dwpz.onrender.com'; // In production, use req.get('origin') or similar
+  const bookingLink = origin + '/book/' + business.bookingCode;
+  const whatsappMsg = encodeURIComponent('Hey! Join me on Smart Booking Desk and we both get 1 month free! Use my code: ' + business.bookingCode + ' or sign up here: ' + bookingLink);
+  
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Book Appointment - ${business.name}</title>
+  <meta name="theme-color" content="#0B1E47">
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #06211A; color: #F0FDF4; margin: 0; padding: 16px; min-height: 100vh; }
+    .booking-container { width: 100%; max-width: 600px; background: #0B2E24; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 20px; padding: 24px; box-shadow: 0 4px 24px rgba(0, 0, 0, 0.3); margin: 0 auto; }
+    .booking-header { text-align: center; margin-bottom: 24px; }
+    .booking-header .logo { display: inline-flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 800; color: #F0FDF4 !important; margin-bottom: 8px; }
+    .booking-header .logo svg { width: 32px; height: 32px; flex-shrink: 0; }
+    .booking-header .business-name { font-size: 20px; font-weight: 700; color: #F0FDF4; margin-top: 8px; }
+    .booking-header .business-type { color: #94B8AD; font-size: 14px; margin-top: 4px; }
+    .booking-code-display { text-align: center; margin: 20px 0; padding: 16px; background: var(--dark-blue); border-radius: 12px; }
+    .booking-code-display .code { font-size: 32px; font-weight: 800; color: #34D399; letter-spacing: 8px; font-family: monospace; }
+    .booking-code-display .label { font-size: 12px; color: #94B8AD; margin-top: 4px; text-transform: uppercase; letter-spacing: 0.06em; }
+    .services-list { margin-top: 24px; }
+    .service-item { display: flex; justify-content: space-between; align-items: center; padding: 16px; background: var(--dark-green-elevated); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 12px; }
+    .service-info { display: flex; flex-direction: column; gap: 4px; }
+    .service-name { font-weight: 600; color: var(--text-primary); }
+    .service-duration { font-size: 12px; color: var(--text-muted); }
+    .service-price { font-size: 18px; font-weight: 700; color: #34D399; }
+    .btn-book { width: 100%; padding: 14px; border-radius: 12px; border: none; font-size: 15px; font-weight: 700; cursor: pointer; transition: all 0.15s; background: #0B1E47; color: #FFFFFF; }
+    .btn-book:hover { background: #163A7A; }
+    .btn-whatsapp { width: 100%; padding: 14px; border-radius: 12px; border: none; font-size: 15px; font-weight: 700; cursor: pointer; transition: all 0.15s; background: #10B981; color: #FFFFFF; margin-top: 16px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+    .btn-whatsapp:hover { background: #059669; }
+    .footer-text { text-align: center; color: #6B8A7A; font-size: 13px; margin-top: 24px; }
+    @media (max-width: 480px) { body { padding: 12px; } }
+  </style>
+</head>
+<body>
+  <div class="booking-container">
+    <header class="booking-header">
+      <div class="logo">
+        <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="#0B1E47"/>
+          <path d="M10 10L16 16L22 10" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M16 16V22" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="business-name">${business.name}</div>
+      <div class="business-type">${business.type}</div>
+    </header>
+
+    <div class="booking-code-display">
+      <div class="code">${business.bookingCode}</div>
+      <div class="label">Business Booking Code</div>
+    </div>
+
+    <div class="services-list" id="servicesList"></div>
+
+    <button class="btn-whatsapp" onclick="window.open('https://wa.me/?text=' + encodeURIComponent('Book an appointment at ${business.name}! Use booking code: ${business.bookingCode}. Book now: ' + window.location.origin + '/book/${business.bookingCode}'), '_blank')">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+      Share on WhatsApp
+    </button>
+
+    <div class="footer-text">
+      Smart Booking Desk — AI Appointment & Business SaaS
+    </div>
+  </div>
+
+  <script>
+    // Load services for this business
+    async function loadServices() {
+      try {
+        const res = await fetch('/api/business/' + encodeURIComponent('${business.id}') + '/config');
+        const data = await res.json();
+        renderServices(data.services || []);
+      } catch (e) {
+        console.error('Failed to load services:', e);
+      }
+    }
+
+    function renderServices(services) {
+      const container = document.getElementById('servicesList');
+      if (!services || services.length === 0) {
+        container.innerHTML = '<p style="text-align: center; color: var(--text-muted); padding: 20px;">No services available yet.</p>';
+        return;
+      }
+      container.innerHTML = services.map(s => 
+        '<div class="service-item">' +
+          '<div class="service-info">' +
+            '<span class="service-name">' + escapeHtml(s.name || 'Service') + '</span>' +
+            '<span class="service-duration">' + (s.duration || 30) + ' min</span>' +
+          '</div>' +
+          '<span class="service-price">₹' + (s.price || 0) + '</span>' +
+        '</div>'
+      ).join('');
+    }
+
+    function escapeHtml(text) {
+      return text.replace(/&/g, '&').replace(/</g, '<').replace(/>/g, '>').replace(/\"/g, '"').replace(/'/g, '&#039;');
+    }
+
+    loadServices();
+  </script>
+</body>
+</html>`;
+}
+
 app.get("/manifest.json", (req, res) => {
   res.json({
     name: "Smart Booking Desk — AI Appointment & Business SaaS",
@@ -3303,6 +3485,122 @@ app.get("/login", optionalAuth, (req, res) => {
   const mode = req.query.mode || 'login';
   const ref = req.query.ref || '';
   res.send(generateLoginPage(mode, ref));
+});
+
+// Public booking page - Enter booking code
+app.get("/book", optionalAuth, (req, res) => {
+  if (req.user) {
+    return res.redirect('/');
+  }
+  res.send(`
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Book Appointment - Smart Booking Desk</title>
+  <meta name="theme-color" content="#0B1E47">
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #06211A; color: #F0FDF4; margin: 0; padding: 16px; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+    .booking-container { width: 100%; max-width: 420px; background: #0B2E24; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 20px; padding: 32px; box-shadow: 0 4px 24px rgba(0, 0, 0, 0.3); }
+    .booking-header { text-align: center; margin-bottom: 28px; }
+    .booking-header .logo { display: inline-flex; align-items: center; gap: 10px; font-size: 28px; font-weight: 800; color: #F0FDF4 !important; margin-bottom: 8px; }
+    .booking-header .logo svg { width: 36px; height: 36px; flex-shrink: 0; }
+    .booking-header .subtitle { color: #94B8AD; font-size: 14px; }
+    .form-group { margin-bottom: 18px; }
+    label { display: block; font-size: 13px; color: #94B8AD; margin-bottom: 6px; }
+    input { width: 100%; padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, 0.15); background: #07241C; color: #F0FDF4; font-size: 15px; text-align: center; letter-spacing: 4px; text-transform: uppercase; }
+    input:focus { outline: 2px solid #1A3A7A; outline-offset: -2px; border-color: #1A3A7A; }
+    .btn { width: 100%; padding: 14px; border-radius: 12px; border: none; font-size: 15px; font-weight: 700; cursor: pointer; transition: all 0.15s; }
+    .btn-primary { background: #0B1E47; color: #FFFFFF; }
+    .btn-primary:hover { background: #163A7A; }
+    .btn-ghost { background: transparent; border: 1px solid rgba(255, 255, 255, 0.15); color: #94B8AD; }
+    .btn-ghost:hover { background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.2); }
+    .error { color: #FCA5A5; font-size: 13px; margin-bottom: 12px; min-height: 18px; text-align: center; }
+    .footer-text { text-align: center; color: #6B8A7A; font-size: 13px; margin-top: 20px; }
+    @media (max-width: 480px) { body { padding: 12px; } .booking-container { padding: 24px; border-radius: 12px; } }
+  </style>
+</head>
+<body>
+  <div class="booking-container">
+    <div class="booking-header">
+      <div class="logo">
+        <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="#0B1E47"/>
+          <path d="M10 10L16 16L22 10" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M16 16V22" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
+        </svg>
+        Smart Booking Desk
+      </div>
+      <div class="subtitle">Enter Business Booking Code</div>
+    </div>
+
+    <div id="errorMsg" class="error"></div>
+
+    <form id="bookingCodeForm" novalidate>
+      <div class="form-group">
+        <label for="bookingCode">Business Booking Code</label>
+        <input type="text" id="bookingCode" autocomplete="off" placeholder="e.g., 482910" maxlength="6" pattern="[0-9]{6}" required>
+      </div>
+      <button type="submit" class="btn btn-primary">Continue to Booking</button>
+    </form>
+
+    <div class="footer-text">
+      Smart Booking Desk — AI Appointment & Business SaaS
+    </div>
+  </div>
+
+  <script>
+    document.getElementById('bookingCodeForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const code = document.getElementById('bookingCode').value.trim();
+      if (!code || !/^[0-9]{6}$/.test(code)) {
+        document.getElementById('errorMsg').textContent = 'Please enter a valid 6-digit code';
+        return;
+      }
+      window.location.href = '/book/' + code;
+    });
+  </script>
+</body>
+</html>
+  `);
+});
+
+// Direct booking by code - public route
+app.get("/book/:code", optionalAuth, async (req, res) => {
+  if (req.user) {
+    return res.redirect('/');
+  }
+  const code = req.params.code;
+  if (!code || !/^[0-9]{6}$/.test(code)) {
+    return res.redirect('/book');
+  }
+
+  const db = loadDB();
+  const business = Object.values(db.businesses).find(b => b.bookingCode === code);
+  if (!business) {
+    return res.redirect('/book');
+  }
+
+  // Redirect to the business-specific booking page
+  res.redirect('/book/' + code + '/business');
+});
+
+// Business-specific booking page (placeholder for future implementation)
+app.get("/book/:code/business", optionalAuth, (req, res) => {
+  const code = req.params.code;
+  if (!code || !/^[0-9]{6}$/.test(code)) {
+    return res.redirect('/book');
+  }
+
+  const db = loadDB();
+  const business = Object.values(db.businesses).find(b => b.bookingCode === code);
+  if (!business) {
+    return res.redirect('/book');
+  }
+
+  res.send(generateBookingPage(business));
 });
 
 const PORT = process.env.PORT || 3000;
