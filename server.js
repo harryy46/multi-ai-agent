@@ -168,6 +168,7 @@ const cookieOptions = {
   httpOnly: true,
   secure: process.env.NODE_ENV === 'production',
   sameSite: 'lax',
+  path: '/',
   maxAge: 7 * 24 * 60 * 60 * 1000,
 };
 
@@ -506,11 +507,14 @@ app.post('/api/auth/login', rateLimiter(10, 15 * 60 * 1000), async (req, res) =>
     const { email, password } = req.body;
     if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
 
-    const user = findUserByEmail(email);
-    if (!user) return res.status(401).json({ error: 'Invalid credentials' });
+    // Normalize email: trim and lowercase
+    const normalizedEmail = email.trim().toLowerCase();
+
+    const user = findUserByEmail(normalizedEmail);
+    if (!user) return res.status(401).json({ error: 'User not found' });
 
     const valid = await bcrypt.compare(password, user.password);
-    if (!valid) return res.status(401).json({ error: 'Invalid credentials' });
+    if (!valid) return res.status(401).json({ error: 'Invalid password' });
 
     // Ensure user has default subscription fields
     let updated = false;
@@ -526,7 +530,8 @@ app.post('/api/auth/login', rateLimiter(10, 15 * 60 * 1000), async (req, res) =>
     const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
     res.cookie('token', token, cookieOptions).json({ success: true, user: { id: user.id, email: user.email, businessName: user.businessName, plan: user.plan, planStatus: user.planStatus, planExpiresAt: user.planExpiresAt, referralCode: user.referralCode, referralCount: user.referralCount, freeMonthsEarned: user.freeMonthsEarned } });
   } catch (e) {
-    res.status(500).json({ error: 'Login failed' });
+    console.error('LOGIN ERROR:', e);
+    res.status(500).json({ error: e.message || 'Login failed' });
   }
 });
 
@@ -3288,7 +3293,7 @@ function generateLoginPage(mode, ref) {
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
-            email: document.getElementById('loginEmail').value,
+            email: document.getElementById('loginEmail').value.trim().toLowerCase(),
             password: document.getElementById('loginPassword').value
           })
         });
@@ -3321,7 +3326,7 @@ function generateLoginPage(mode, ref) {
           credentials: 'include',
           body: JSON.stringify({
             businessName: document.getElementById('signupBusinessName').value,
-            email: document.getElementById('signupEmail').value,
+            email: document.getElementById('signupEmail').value.trim().toLowerCase(),
             password: document.getElementById('signupPassword').value,
             referralCode: document.getElementById('signupReferralCode').value.trim().toUpperCase()
           })
