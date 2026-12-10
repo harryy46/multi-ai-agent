@@ -128,13 +128,13 @@ function rateLimiter(max = RATE_LIMIT_MAX, windowMs = RATE_LIMIT_WINDOW) {
 }
 
 // Generate unique 6-digit booking code for businesses
-function generateBookingCode() {
-  const db = loadDB();
+function generateBookingCode(db) {
+  const database = db || loadDB();
   let code;
   let exists = true;
   while (exists) {
     code = Math.floor(100000 + Math.random() * 900000).toString(); // 6-digit code
-    exists = Object.values(db.businesses).some(b => b.bookingCode === code);
+    exists = Object.values(database.businesses).some(b => b.bookingCode === code);
   }
   return code;
 }
@@ -344,7 +344,7 @@ function loadDB() {
   let updated = false;
   Object.values(data.businesses).forEach(business => {
     if (!business.bookingCode) {
-      business.bookingCode = generateBookingCode();
+      business.bookingCode = generateBookingCode(data);
       updated = true;
     }
   });
@@ -622,10 +622,11 @@ app.post('/api/businesses', authRequired, async (req, res) => {
       timeOff: [],
       staff: [],
       upi: { enabled: false, upiId: '', payeeName: '', advanceAmount: 0, advanceType: 'fixed' },
-      bookingCode: generateBookingCode()
+      bookingCode: ''
     };
 
     const db = loadDB();
+    newBusiness.bookingCode = generateBookingCode(db);
     db.businesses[id] = newBusiness;
     saveDB(db);
     res.json({ success: true, id, businesses: db.businesses });
