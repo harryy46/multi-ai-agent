@@ -455,17 +455,22 @@ function logAdminAction(adminEmail, action, targetUserId, details = {}) {
 app.get('/api/health', (req, res) => res.json({ status: 'ok', timestamp: Date.now() }));
 
 // Auth routes
-app.post('/api/auth/signup', rateLimiter(5, 15 * 60 * 1000), async (req, res) => {
+app.post('/api/auth/signup', rateLimiter(30, 15 * 60 * 1000), async (req, res) => {
   try {
     const { businessName, email, password, referralCode } = req.body;
     if (!email || !password) return res.status(400).json({ error: 'Email and password required' });
     if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
 
-    const existing = findUserByEmail(email);
-    if (existing) return res.status(400).json({ error: 'Email already registered' });
+    // Normalize email: trim and lowercase
+    const normalizedEmail = email.trim().toLowerCase();
+    
+    const existing = findUserByEmail(normalizedEmail);
+    if (existing) return res.status(400).json({ error: 'Email already registered. Please log in.' });
 
     const hashed = await bcrypt.hash(password, 10);
-    const user = createUser({ businessName: businessName || '', email, password: hashed, referredBy: referralCode || null, role: 'user' });
+    // Generate unique referral code for new user
+    const userReferralCode = generateReferralCode();
+    const user = createUser({ businessName: businessName || '', email: normalizedEmail, password: hashed, referredBy: referralCode || null, role: 'user', referralCode: userReferralCode });
 
     // If referral code was provided, give both users +30 days
     if (referralCode) {
@@ -491,7 +496,8 @@ app.post('/api/auth/signup', rateLimiter(5, 15 * 60 * 1000), async (req, res) =>
     const token = jwt.sign({ userId: user.id, email: user.email }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
     res.cookie('token', token, cookieOptions).json({ success: true, user: { id: user.id, email: user.email, businessName: user.businessName, plan: user.plan, planExpiresAt: user.planExpiresAt, referralCode: user.referralCode } });
   } catch (e) {
-    res.status(500).json({ error: 'Signup failed' });
+    console.error('SIGNUP ERROR:', e);
+    res.status(500).json({ error: e.message || 'Signup failed' });
   }
 });
 
